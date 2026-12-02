@@ -34,7 +34,13 @@ MONGODB_URI=mongodb+srv://<user>:<password>@<cluster>.mongodb.net/?retryWrites=t
 MONGODB_DB_NAME=apiforge
 ```
 
-### 3. Run development server
+### 3. Initialize MongoDB collections & indexes
+
+```bash
+pnpm run db:setup
+```
+
+### 4. Run development server
 
 ```bash
 pnpm run dev

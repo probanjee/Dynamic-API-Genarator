@@ -98,7 +98,7 @@ export function isMongoConfigured(): boolean {
 }
 
 function useMemoryStore(): boolean {
-  return isTestEnv && !ENV.mongoUri;
+  return isTestEnv && process.env.USE_LIVE_MONGODB_IN_TESTS !== "true";
 }
 
 export function resetMemoryStoreForTests(): void {
