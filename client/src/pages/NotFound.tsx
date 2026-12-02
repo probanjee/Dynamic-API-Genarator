@@ -1,52 +1,32 @@
 import { Button } from "@/components/ui/button";
-import { Card, CardContent } from "@/components/ui/card";
-import { AlertCircle, Home } from "lucide-react";
+import { AlertCircle, ArrowLeft } from "lucide-react";
 import { useLocation } from "wouter";
 
 export default function NotFound() {
   const [, setLocation] = useLocation();
 
-  const handleGoHome = () => {
-    setLocation("/");
-  };
-
   return (
-    <div className="min-h-screen w-full flex items-center justify-center bg-gradient-to-br from-slate-50 to-slate-100">
-      <Card className="w-full max-w-lg mx-4 shadow-lg border-0 bg-white/80 backdrop-blur-sm">
-        <CardContent className="pt-8 pb-8 text-center">
-          <div className="flex justify-center mb-6">
-            <div className="relative">
-              <div className="absolute inset-0 bg-red-100 rounded-full animate-pulse" />
-              <AlertCircle className="relative h-16 w-16 text-red-500" />
-            </div>
-          </div>
+    <div className="min-h-screen w-full flex items-center justify-center bg-[#f5f7fa] px-6">
+      <div className="w-full max-w-md rounded-2xl border border-[#111827]/8 bg-white p-8 shadow-[0_8px_24px_rgba(17,24,39,0.06)]">
+        <div className="mb-6 flex h-10 w-10 items-center justify-center rounded-lg border border-[#dc2626]/20 bg-[#dc2626]/10 text-[#b91c1c]">
+          <AlertCircle className="h-4 w-4" strokeWidth={1.5} />
+        </div>
 
-          <h1 className="text-4xl font-bold text-slate-900 mb-2">404</h1>
+        <p className="font-mono text-xs text-[#6b7487] tabular-nums mb-2">
+          404
+        </p>
+        <h1 className="text-2xl font-medium tracking-[-0.02em] text-[#111827] mb-2">
+          Page not found
+        </h1>
+        <p className="text-sm text-[#4b5565] leading-6 mb-6">
+          The requested route does not exist or has moved. Return to the workspace to continue.
+        </p>
 
-          <h2 className="text-xl font-semibold text-slate-700 mb-4">
-            Page Not Found
-          </h2>
-
-          <p className="text-slate-600 mb-8 leading-relaxed">
-            Sorry, the page you are looking for doesn't exist.
-            <br />
-            It may have been moved or deleted.
-          </p>
-
-          <div
-            id="not-found-button-group"
-            className="flex flex-col sm:flex-row gap-3 justify-center"
-          >
-            <Button
-              onClick={handleGoHome}
-              className="bg-blue-600 hover:bg-blue-700 text-white px-6 py-2.5 rounded-lg transition-all duration-200 shadow-md hover:shadow-lg"
-            >
-              <Home className="w-4 h-4 mr-2" />
-              Go Home
-            </Button>
-          </div>
-        </CardContent>
-      </Card>
+        <Button onClick={() => setLocation("/")}>
+          <ArrowLeft className="h-4 w-4" strokeWidth={1.5} />
+          Back to APIForge
+        </Button>
+      </div>
     </div>
   );
 }

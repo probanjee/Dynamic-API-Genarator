@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import {
   COOKIE_NAME,
   ONE_YEAR_MS,
@@ -8,14 +9,68 @@ import { parse as parseCookieHeader } from "cookie";
 import type { Express, Request, Response } from "express";
 import * as db from "../db";
 import { getSessionCookieOptions } from "./cookies";
+import { ENV } from "./env";
 import { sdk } from "./sdk";
+
+type SocialProvider = "google" | "github" | "microsoft";
 
 function getQueryParam(req: Request, key: string): string | undefined {
   const value = req.query[key];
   return typeof value === "string" ? value : undefined;
 }
 
+function getBaseUrl(req: Request): string {
+  const protoHeader = req.headers["x-forwarded-proto"];
+  const proto = Array.isArray(protoHeader)
+    ? protoHeader[0]
+    : protoHeader?.split(",")[0] || req.protocol || "http";
+  const host = req.get("host") || "localhost:3000";
+  return `${proto}://${host}`;
+}
+
+export function getConfiguredOAuthProviders() {
+  return {
+    google: Boolean(ENV.googleClientId && ENV.googleClientSecret),
+    github: Boolean(ENV.githubClientId && ENV.githubClientSecret),
+    microsoft: Boolean(ENV.microsoftClientId && ENV.microsoftClientSecret),
+    portal: Boolean(ENV.oAuthServerUrl),
+  };
+}
+
+async function completeSocialLogin(
+  req: Request,
+  res: Response,
+  profile: {
+    provider: SocialProvider;
+    providerId: string;
+    name: string | null;
+    email: string | null;
+  }
+) {
+  const openId = `${profile.provider}_${profile.providerId}`;
+  await db.upsertUser({
+    openId,
+    name: profile.name || profile.email || "Developer",
+    email: profile.email ? profile.email.toLowerCase() : null,
+    loginMethod: profile.provider,
+    lastSignedIn: new Date(),
+  });
+
+  const sessionToken = await sdk.createSessionToken(openId, {
+    name: profile.name || profile.email || "Developer",
+    expiresInMs: ONE_YEAR_MS,
+  });
+
+  const cookieOptions = getSessionCookieOptions(req);
+  res.cookie(COOKIE_NAME, sessionToken, {
+    ...cookieOptions,
+    maxAge: ONE_YEAR_MS,
+  });
+  res.redirect(302, "/");
+}
+
 export function registerOAuthRoutes(app: Express) {
+  // Legacy / external portal OAuth callback
   app.get("/api/oauth/callback", async (req: Request, res: Response) => {
     const code = getQueryParam(req, "code");
     const state = getQueryParam(req, "state");
@@ -71,6 +126,214 @@ export function registerOAuthRoutes(app: Express) {
     } catch (error) {
       console.error("[OAuth] Callback failed", error);
       res.status(500).json({ error: "OAuth callback failed" });
+    }
+  });
+
+  // Social OAuth start: Google, GitHub, Microsoft
+  app.get("/api/oauth/:provider", (req: Request, res: Response) => {
+    const provider = req.params.provider as SocialProvider;
+    const baseUrl = getBaseUrl(req);
+    const callbackUrl = `${baseUrl}/api/oauth/${provider}/callback`;
+    const state = crypto.randomBytes(24).toString("hex");
+    const cookieOpts = getSessionCookieOptions(req);
+    res.cookie("apiforge_oauth_state", state, {
+      ...cookieOpts,
+      maxAge: 10 * 60 * 1000,
+    });
+
+    if (provider === "google" && ENV.googleClientId && ENV.googleClientSecret) {
+      const url = new URL("https://accounts.google.com/o/oauth2/v2/auth");
+      url.searchParams.set("client_id", ENV.googleClientId);
+      url.searchParams.set("redirect_uri", callbackUrl);
+      url.searchParams.set("response_type", "code");
+      url.searchParams.set("scope", "openid email profile");
+      url.searchParams.set("state", state);
+      res.redirect(302, url.toString());
+      return;
+    }
+
+    if (provider === "github" && ENV.githubClientId && ENV.githubClientSecret) {
+      const url = new URL("https://github.com/login/oauth/authorize");
+      url.searchParams.set("client_id", ENV.githubClientId);
+      url.searchParams.set("redirect_uri", callbackUrl);
+      url.searchParams.set("scope", "read:user user:email");
+      url.searchParams.set("state", state);
+      res.redirect(302, url.toString());
+      return;
+    }
+
+    if (
+      provider === "microsoft" &&
+      ENV.microsoftClientId &&
+      ENV.microsoftClientSecret
+    ) {
+      const url = new URL(
+        `https://login.microsoftonline.com/${ENV.microsoftTenantId}/oauth2/v2.0/authorize`
+      );
+      url.searchParams.set("client_id", ENV.microsoftClientId);
+      url.searchParams.set("redirect_uri", callbackUrl);
+      url.searchParams.set("response_type", "code");
+      url.searchParams.set("scope", "openid email profile User.Read");
+      url.searchParams.set("state", state);
+      res.redirect(302, url.toString());
+      return;
+    }
+
+    res.status(501).json({
+      error: `${provider} OAuth is not configured on the server`,
+    });
+  });
+
+  // Social OAuth callbacks
+  app.get("/api/oauth/:provider/callback", async (req: Request, res: Response) => {
+    const provider = req.params.provider as SocialProvider;
+    const code = getQueryParam(req, "code");
+    const state = getQueryParam(req, "state");
+    const expectedState = parseCookieHeader(req.headers.cookie ?? "")[
+      "apiforge_oauth_state"
+    ];
+
+    if (!code || !state || !expectedState || state !== expectedState) {
+      res.status(403).send("Invalid OAuth state");
+      return;
+    }
+
+    res.clearCookie("apiforge_oauth_state", { path: "/" });
+    const baseUrl = getBaseUrl(req);
+    const callbackUrl = `${baseUrl}/api/oauth/${provider}/callback`;
+
+    try {
+      if (provider === "google") {
+        const tokenResp = await fetch("https://oauth2.googleapis.com/token", {
+          method: "POST",
+          headers: { "Content-Type": "application/x-www-form-urlencoded" },
+          body: new URLSearchParams({
+            code,
+            client_id: ENV.googleClientId,
+            client_secret: ENV.googleClientSecret,
+            redirect_uri: callbackUrl,
+            grant_type: "authorization_code",
+          }),
+        });
+        const tokenJson = (await tokenResp.json()) as { access_token?: string };
+        if (!tokenJson.access_token) throw new Error("Missing Google token");
+
+        const userResp = await fetch(
+          "https://www.googleapis.com/oauth2/v3/userinfo",
+          {
+            headers: { Authorization: `Bearer ${tokenJson.access_token}` },
+          }
+        );
+        const profile = (await userResp.json()) as {
+          sub?: string;
+          name?: string;
+          email?: string;
+        };
+        if (!profile.sub) throw new Error("Missing Google subject ID");
+        await completeSocialLogin(req, res, {
+          provider: "google",
+          providerId: profile.sub,
+          name: profile.name ?? null,
+          email: profile.email ?? null,
+        });
+        return;
+      }
+
+      if (provider === "github") {
+        const tokenResp = await fetch(
+          "https://github.com/login/oauth/access_token",
+          {
+            method: "POST",
+            headers: {
+              Accept: "application/json",
+              "Content-Type": "application/x-www-form-urlencoded",
+            },
+            body: new URLSearchParams({
+              client_id: ENV.githubClientId,
+              client_secret: ENV.githubClientSecret,
+              code,
+              redirect_uri: callbackUrl,
+            }),
+          }
+        );
+        const tokenJson = (await tokenResp.json()) as { access_token?: string };
+        if (!tokenJson.access_token) throw new Error("Missing GitHub token");
+
+        const headers = {
+          Authorization: `Bearer ${tokenJson.access_token}`,
+          Accept: "application/vnd.github+json",
+          "User-Agent": "APIForge",
+        };
+        const userResp = await fetch("https://api.github.com/user", { headers });
+        const user = (await userResp.json()) as {
+          id?: number;
+          name?: string;
+          login?: string;
+          email?: string | null;
+        };
+        let email = user.email ?? null;
+        if (!email) {
+          const emailsResp = await fetch("https://api.github.com/user/emails", {
+            headers,
+          });
+          const emails = (await emailsResp.json()) as Array<{
+            email: string;
+            primary: boolean;
+          }>;
+          email =
+            emails.find(e => e.primary)?.email ?? emails[0]?.email ?? null;
+        }
+        if (!user.id) throw new Error("Missing GitHub user ID");
+        await completeSocialLogin(req, res, {
+          provider: "github",
+          providerId: String(user.id),
+          name: user.name ?? user.login ?? null,
+          email,
+        });
+        return;
+      }
+
+      if (provider === "microsoft") {
+        const tokenResp = await fetch(
+          `https://login.microsoftonline.com/${ENV.microsoftTenantId}/oauth2/v2.0/token`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/x-www-form-urlencoded" },
+            body: new URLSearchParams({
+              client_id: ENV.microsoftClientId,
+              client_secret: ENV.microsoftClientSecret,
+              code,
+              redirect_uri: callbackUrl,
+              grant_type: "authorization_code",
+            }),
+          }
+        );
+        const tokenJson = (await tokenResp.json()) as { access_token?: string };
+        if (!tokenJson.access_token) throw new Error("Missing Microsoft token");
+
+        const userResp = await fetch("https://graph.microsoft.com/v1.0/me", {
+          headers: { Authorization: `Bearer ${tokenJson.access_token}` },
+        });
+        const profile = (await userResp.json()) as {
+          id?: string;
+          displayName?: string;
+          mail?: string;
+          userPrincipalName?: string;
+        };
+        if (!profile.id) throw new Error("Missing Microsoft user ID");
+        await completeSocialLogin(req, res, {
+          provider: "microsoft",
+          providerId: profile.id,
+          name: profile.displayName ?? null,
+          email: profile.mail ?? profile.userPrincipalName ?? null,
+        });
+        return;
+      }
+
+      res.status(404).send("Unknown OAuth provider");
+    } catch (error) {
+      console.error(`[OAuth:${provider}] Callback failed`, error);
+      res.status(500).send("OAuth authentication failed");
     }
   });
 }

@@ -11,6 +11,7 @@ import { COOKIE_NAME, ONE_YEAR_MS } from "../shared/const";
 import { ENV } from "./_core/env";
 import { getSessionCookieOptions } from "./_core/cookies";
 import { invokeLLM } from "./_core/llm";
+import { getConfiguredOAuthProviders } from "./_core/oauth";
 import { sdk } from "./_core/sdk";
 import { systemRouter } from "./_core/systemRouter";
 import { protectedProcedure, publicProcedure, router } from "./_core/trpc";
@@ -33,6 +34,10 @@ export const appRouter = router({
 
     status: publicProcedure.query(async () => {
       return await db.getDbStatus();
+    }),
+
+    providers: publicProcedure.query(() => {
+      return getConfiguredOAuthProviders();
     }),
 
     register: publicProcedure

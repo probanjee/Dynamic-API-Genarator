@@ -17,6 +17,7 @@ const redirectToLoginIfUnauthorized = (error: unknown) => {
   const isUnauthorized = error.message === UNAUTHED_ERR_MSG;
 
   if (!isUnauthorized) return;
+  if (!import.meta.env.VITE_OAUTH_PORTAL_URL) return;
 
   startLogin();
 };

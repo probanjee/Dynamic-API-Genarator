@@ -65,9 +65,11 @@ function toObjectId(id: string): ObjectId | null {
   return ObjectId.isValid(id) ? new ObjectId(id) : null;
 }
 
-function mapMongoDoc<T extends { id: string }>(doc: MongoDoc<T>): T {
+function mapMongoDoc<D extends { _id: ObjectId }>(
+  doc: D
+): Omit<D, "_id"> & { id: string } {
   const { _id, ...rest } = doc;
-  return { ...rest, id: _id.toHexString() } as T;
+  return { ...rest, id: _id.toHexString() };
 }
 
 export function toPublicUser(user: User): PublicUser {

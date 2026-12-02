@@ -1,76 +1,86 @@
 @import "tailwindcss";
 
+@theme inline {
+  --font-sans: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
 @layer base {
   :root {
-    --background: 0 0% 100%;
-    --foreground: 0 0% 9%;
-    --card: 0 0% 100%;
-    --card-foreground: 0 0% 9%;
+    --background: 216 33% 97%; /* #f5f7fa Ink Light */
+    --foreground: 221 39% 11%; /* #111827 */
+    --card: 0 0% 100%; /* #ffffff */
+    --card-foreground: 221 39% 11%;
     --popover: 0 0% 100%;
-    --popover-foreground: 0 0% 9%;
-    --primary: 0 84% 60%; /* International Red */
+    --popover-foreground: 221 39% 11%;
+    --primary: 0 72% 51%; /* #dc2626 */
     --primary-foreground: 0 0% 100%;
-    --secondary: 0 0% 96%;
-    --secondary-foreground: 0 0% 9%;
-    --muted: 0 0% 96%;
-    --muted-foreground: 0 0% 45%;
-    --accent: 0 0% 96%;
-    --accent-foreground: 0 0% 9%;
-    --destructive: 0 84% 60%;
+    --secondary: 218 25% 94%; /* #eceff4 */
+    --secondary-foreground: 221 39% 11%;
+    --muted: 218 25% 94%;
+    --muted-foreground: 220 12% 47%; /* #6b7487 */
+    --accent: 218 25% 94%;
+    --accent-foreground: 221 39% 11%;
+    --destructive: 0 72% 51%;
     --destructive-foreground: 0 0% 100%;
-    --border: 0 0% 85%;
-    --input: 0 0% 85%;
-    --ring: 0 84% 60%;
-    --radius: 0rem; /* Strict brutalist/typographic square edges */
+    --border: 221 39% 11% / 0.08;
+    --input: 221 39% 11% / 0.12;
+    --ring: 0 72% 51%;
+    --radius: 0.5rem;
+    --ease-unslop: cubic-bezier(0.22, 1, 0.36, 1);
   }
 
   .dark {
-    --background: 0 0% 4%;
-    --foreground: 0 0% 98%;
-    --card: 0 0% 7%;
-    --card-foreground: 0 0% 98%;
-    --popover: 0 0% 7%;
-    --popover-foreground: 0 0% 98%;
-    --primary: 0 84% 60%;
+    --background: 225 29% 6%; /* #0b0d14 Ink Dark */
+    --foreground: 224 27% 95%; /* #eef0f5 */
+    --card: 224 24% 9%; /* #11141c */
+    --card-foreground: 224 27% 95%;
+    --popover: 224 24% 9%;
+    --popover-foreground: 224 27% 95%;
+    --primary: 0 72% 51%;
     --primary-foreground: 0 0% 100%;
-    --secondary: 0 0% 15%;
-    --secondary-foreground: 0 0% 98%;
-    --muted: 0 0% 15%;
-    --muted-foreground: 0 0% 65%;
-    --accent: 0 0% 15%;
-    --accent-foreground: 0 0% 98%;
-    --destructive: 0 84% 60%;
+    --secondary: 223 21% 13%; /* #1a1e28 */
+    --secondary-foreground: 224 27% 95%;
+    --muted: 223 21% 13%;
+    --muted-foreground: 223 12% 53%; /* #7a8296 */
+    --accent: 223 21% 13%;
+    --accent-foreground: 224 27% 95%;
+    --destructive: 0 72% 51%;
     --destructive-foreground: 0 0% 100%;
-    --border: 0 0% 25%;
-    --input: 0 0% 25%;
-    --ring: 0 84% 60%;
-    --radius: 0rem;
+    --border: 224 27% 95% / 0.08;
+    --input: 224 27% 95% / 0.14;
+    --ring: 0 72% 51%;
+    --radius: 0.5rem;
   }
 }
 
+html {
+  scroll-behavior: smooth;
+}
+
 body {
-  background-color: hsl(var(--background));
-  color: hsl(var(--foreground));
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-  letter-spacing: -0.01em;
+  background-color: #f5f7fa;
+  color: #111827;
+  font-family: var(--font-sans);
+  letter-spacing: 0;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
 }
 
-.brutalist-border {
-  border: 1px solid hsl(var(--border));
+code,
+pre,
+kbd,
+.font-mono {
+  font-family: var(--font-mono);
 }
 
-.brutalist-card {
-  border: 1px solid hsl(var(--border));
-  box-shadow: 4px 4px 0px 0px rgba(0,0,0,0.9);
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
 }
 
-.dark .brutalist-card {
-  box-shadow: 4px 4px 0px 0px rgba(255,255,255,0.9);
-}
-
-.red-square {
-  width: 12px;
-  height: 12px;
-  background-color: #E53E3E;
-  display: inline-block;
+.drafting-grid {
+  background-image:
+    linear-gradient(to right, rgba(17, 24, 39, 0.035) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(17, 24, 39, 0.035) 1px, transparent 1px);
+  background-size: 32px 32px;
 }

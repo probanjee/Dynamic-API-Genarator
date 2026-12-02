@@ -1,37 +1,83 @@
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import { appRouter } from "./routers";
+import { resetMemoryStoreForTests } from "./db";
 import type { TrpcContext } from "./_core/context";
 
 type AuthenticatedUser = NonNullable<TrpcContext["user"]>;
 
-function createTestContext(): TrpcContext {
+function createTestContext(userId = "507f1f77bcf86cd799439011"): {
+  ctx: TrpcContext;
+  setCookies: Array<{ name: string; value: string }>;
+} {
+  const setCookies: Array<{ name: string; value: string }> = [];
+
   const user: AuthenticatedUser = {
-    id: 1,
-    openId: "test-user-openapi",
+    id: userId,
+    openId: `test-user-${userId}`,
     email: "test@apiforge.dev",
     name: "Test Architect",
-    loginMethod: "oauth",
+    loginMethod: "password",
     role: "user",
     createdAt: new Date(),
     updatedAt: new Date(),
     lastSignedIn: new Date(),
   };
 
-  return {
+  const ctx: TrpcContext = {
     user,
     req: {
       protocol: "https",
       headers: {},
     } as TrpcContext["req"],
     res: {
+      cookie: (name: string, value: string) => {
+        setCookies.push({ name, value });
+      },
       clearCookie: () => {},
-    } as TrpcContext["res"],
+    } as unknown as TrpcContext["res"],
   };
+
+  return { ctx, setCookies };
 }
 
-describe("APIForge Backend Integration Tests", () => {
-  it("creates and retrieves API projects successfully", async () => {
-    const ctx = createTestContext();
+describe("APIForge MongoDB Backend Tests", () => {
+  beforeEach(() => {
+    resetMemoryStoreForTests();
+  });
+
+  it("registers and logs in a user against MongoDB repository", async () => {
+    const setCookies: Array<{ name: string; value: string }> = [];
+    const publicCtx: TrpcContext = {
+      user: null,
+      req: { protocol: "https", headers: {} } as TrpcContext["req"],
+      res: {
+        cookie: (name: string, value: string) => {
+          setCookies.push({ name, value });
+        },
+        clearCookie: () => {},
+      } as unknown as TrpcContext["res"],
+    };
+
+    const caller = appRouter.createCaller(publicCtx);
+    const registered = await caller.auth.register({
+      name: "Maya Lin",
+      email: "maya@ledgerpay.dev",
+      password: "strong-password-123",
+    });
+
+    expect(registered.user.email).toBe("maya@ledgerpay.dev");
+    expect(registered.sessionToken).toBeTruthy();
+    expect(setCookies.length).toBe(1);
+
+    const loggedIn = await caller.auth.login({
+      email: "maya@ledgerpay.dev",
+      password: "strong-password-123",
+    });
+    expect(loggedIn.user.id).toBe(registered.user.id);
+  });
+
+  it("creates, lists, and scopes API projects per user", async () => {
+    const { ctx } = createTestContext("user-a");
     const caller = appRouter.createCaller(ctx);
 
     const createRes = await caller.projects.create({
@@ -43,16 +89,20 @@ describe("APIForge Backend Integration Tests", () => {
     });
 
     expect(createRes.success).toBe(true);
-    expect(createRes.id).toBeDefined();
+    expect(typeof createRes.id).toBe("string");
 
     const projects = await caller.projects.list();
-    expect(projects.length).toBeGreaterThan(0);
-    const target = projects.find(p => p.id === createRes.id);
-    expect(target?.name).toBe("Payment Service");
+    expect(projects.length).toBe(1);
+    expect(projects[0]?.name).toBe("Payment Service");
+
+    const otherCaller = appRouter.createCaller(createTestContext("user-b").ctx);
+    await expect(
+      otherCaller.projects.get({ id: createRes.id })
+    ).rejects.toThrow("Project not found");
   });
 
-  it("exports OpenAPI 3.0 specification successfully", async () => {
-    const ctx = createTestContext();
+  it("exports OpenAPI 3.0 in both JSON and YAML formats", async () => {
+    const { ctx } = createTestContext();
     const caller = appRouter.createCaller(ctx);
 
     const createRes = await caller.projects.create({
@@ -61,18 +111,33 @@ describe("APIForge Backend Integration Tests", () => {
       baseUrl: "https://api.users.com",
     });
 
-    const exportRes = await caller.generator.exportOpenAPI({
+    await caller.endpoints.save({
+      projectId: createRes.id,
+      method: "GET",
+      path: "/api/v1/users",
+      summary: "List users",
+      authentication: "jwt",
+    });
+
+    const jsonExport = await caller.generator.exportOpenAPI({
       projectId: createRes.id,
       format: "json",
     });
+    expect(jsonExport.spec.openapi).toBe("3.0.3");
+    expect(jsonExport.spec.info.title).toBe("User Service");
+    expect(jsonExport.filename).toBe("user-service-openapi.json");
 
-    expect(exportRes.url).toBeDefined();
-    expect(exportRes.spec.openapi).toBe("3.0.3");
-    expect(exportRes.spec.info.title).toBe("User Service");
+    const yamlExport = await caller.generator.exportOpenAPI({
+      projectId: createRes.id,
+      format: "yaml",
+    });
+    expect(yamlExport.filename).toBe("user-service-openapi.yaml");
+    expect(yamlExport.content).toContain("openapi: 3.0.3");
+    expect(yamlExport.content).toContain('"/api/v1/users":');
   });
 
-  it("generates FastAPI backend code scaffold", async () => {
-    const ctx = createTestContext();
+  it("generates FastAPI backend scaffold and runs security scan", async () => {
+    const { ctx } = createTestContext();
     const caller = appRouter.createCaller(ctx);
 
     const createRes = await caller.projects.create({
@@ -80,13 +145,24 @@ describe("APIForge Backend Integration Tests", () => {
       version: "1.0.0",
     });
 
+    await caller.endpoints.save({
+      projectId: createRes.id,
+      method: "POST",
+      path: "/api/v1/orders",
+      authentication: "none",
+    });
+
     const genRes = await caller.generator.generateCode({
       projectId: createRes.id,
       runtime: "fastapi",
     });
 
-    expect(genRes.url).toBeDefined();
-    expect(genRes.code).toContain("from fastapi import FastAPI");
+    expect(genRes.url).toContain("/api/artifacts/");
+    expect(genRes.code).toContain("from fastapi import");
     expect(genRes.code).toContain("Order Service");
+
+    const scanRes = await caller.security.scan({ projectId: createRes.id });
+    expect(scanRes.score).toBeLessThan(100);
+    expect(scanRes.findings.some(f => f.severity === "HIGH")).toBe(true);
   });
 });
