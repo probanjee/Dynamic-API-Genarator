@@ -88,6 +88,17 @@ export interface WorkspaceActions {
   askingCopilot: boolean;
 }
 
+export interface WorkspaceLoadingState {
+  projects?: boolean;
+  endpoints?: boolean;
+  schemas?: boolean;
+  middleware?: boolean;
+  security?: boolean;
+  artifacts?: boolean;
+  members?: boolean;
+  audit?: boolean;
+}
+
 export interface WorkspaceData {
   project: Project;
   endpoints: Endpoint[];
@@ -97,4 +108,5 @@ export interface WorkspaceData {
   artifacts: GeneratedArtifact[];
   members: ProjectMember[];
   auditLogs: AuditLog[];
+  loading?: WorkspaceLoadingState;
 }

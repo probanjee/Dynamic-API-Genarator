@@ -38,6 +38,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { BrandMark } from "./BrandMark";
+import { OverviewSkeleton } from "./SkeletonBody";
 import type {
   WorkspaceActions,
   WorkspaceData,
@@ -305,18 +306,36 @@ export function WorkspaceShell({
       artifacts: artifactsQuery.data ?? [],
       members: membersQuery.data ?? [],
       auditLogs: auditQuery.data ?? [],
+      loading: {
+        projects: projectsQuery.isLoading,
+        endpoints: endpointsQuery.isLoading,
+        schemas: schemasQuery.isLoading,
+        middleware: middlewareQuery.isLoading,
+        security: securityQuery.isLoading,
+        artifacts: artifactsQuery.isLoading,
+        members: membersQuery.isLoading,
+        audit: auditQuery.isLoading,
+      },
     };
   }, [
     activeProject,
     isDemo,
     activeDemoBundle,
+    projectsQuery.isLoading,
     endpointsQuery.data,
+    endpointsQuery.isLoading,
     schemasQuery.data,
+    schemasQuery.isLoading,
     middlewareQuery.data,
+    middlewareQuery.isLoading,
     securityQuery.data,
+    securityQuery.isLoading,
     artifactsQuery.data,
+    artifactsQuery.isLoading,
     membersQuery.data,
+    membersQuery.isLoading,
     auditQuery.data,
+    auditQuery.isLoading,
   ]);
 
   const actions: WorkspaceActions = {
@@ -1027,7 +1046,9 @@ export function WorkspaceShell({
 
         {/* Active Workspace Pane */}
         <main className="mx-auto w-full max-w-[1440px] flex-1 p-6 lg:p-8">
-          {!workspaceData ? (
+          {!isDemo && projectsQuery.isLoading ? (
+            <OverviewSkeleton />
+          ) : !workspaceData ? (
             <div className="rounded-2xl border border-dashed border-[#111827]/15 bg-white p-12 text-center">
               <h2 className="text-xl font-medium text-[#111827]">
                 No API projects yet

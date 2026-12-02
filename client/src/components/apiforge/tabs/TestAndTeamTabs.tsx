@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Loader2, Play, Trash2 } from "lucide-react";
 import { toast } from "sonner";
+import { TableBodySkeleton } from "../SkeletonBody";
 import type { WorkspaceActions, WorkspaceData } from "../WorkspaceTypes";
 
 /* -------------------------------------------------------------------------- */
@@ -277,6 +278,9 @@ export function TeamTab({
         </div>
       </form>
 
+      {data.loading?.members ? (
+        <TableBodySkeleton rows={3} />
+      ) : (
       <div className="overflow-hidden rounded-xl border border-[#111827]/8 bg-white">
         <table className="w-full border-collapse text-left">
           <thead>
@@ -330,6 +334,7 @@ export function TeamTab({
           </tbody>
         </table>
       </div>
+      )}
     </div>
   );
 }

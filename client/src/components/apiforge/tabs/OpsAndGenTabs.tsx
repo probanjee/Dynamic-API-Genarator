@@ -17,6 +17,11 @@ import {
   Trash2,
 } from "lucide-react";
 import { toast } from "sonner";
+import {
+  CardGridSkeleton,
+  SecuritySkeleton,
+  TableBodySkeleton,
+} from "../SkeletonBody";
 import type { WorkspaceActions, WorkspaceData } from "../WorkspaceTypes";
 
 /* -------------------------------------------------------------------------- */
@@ -71,6 +76,9 @@ export function MiddlewareTab({
         </Button>
       </div>
 
+      {data.loading?.middleware ? (
+        <CardGridSkeleton cards={2} />
+      ) : (
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
         {data.middleware.map(mw => {
           const enabled = mw.enabled === 1;
@@ -141,6 +149,7 @@ export function MiddlewareTab({
           );
         })}
       </div>
+      )}
 
       <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
         <DialogContent className="max-w-lg p-6">
@@ -254,7 +263,9 @@ export function SecurityTab({
         </Button>
       </div>
 
-      {scan ? (
+      {data.loading?.security ? (
+        <SecuritySkeleton />
+      ) : scan ? (
         <div className="space-y-6">
           <div className="rounded-xl border border-[#111827]/8 bg-white p-6">
             <div className="flex flex-wrap items-center justify-between gap-4">
@@ -501,6 +512,9 @@ export function CodeGenTab({
         </div>
       )}
 
+      {data.loading?.artifacts ? (
+        <TableBodySkeleton rows={3} />
+      ) : (
       <div className="overflow-hidden rounded-xl border border-[#111827]/8 bg-white">
         <div className="border-b border-[#111827]/8 px-5 py-4">
           <h2 className="text-sm font-medium text-[#111827]">
@@ -573,6 +587,7 @@ export function CodeGenTab({
           </table>
         </div>
       </div>
+      )}
     </div>
   );
 }

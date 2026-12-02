@@ -29,6 +29,11 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { MethodBadge } from "../MethodBadge";
+import {
+  CardGridSkeleton,
+  OverviewSkeleton,
+  TableBodySkeleton,
+} from "../SkeletonBody";
 import type {
   WorkspaceActions,
   WorkspaceData,
@@ -53,6 +58,10 @@ export function OverviewTab({
   ).length;
   const enabledMiddleware = data.middleware.filter(m => m.enabled === 1).length;
   const score = data.latestScan?.score ?? null;
+
+  if (data.loading?.endpoints && data.loading?.schemas) {
+    return <OverviewSkeleton />;
+  }
 
   const routeProfileData = useMemo(() => {
     if (data.endpoints.length === 0) {
@@ -452,7 +461,10 @@ export function EndpointsTab({
         />
       </div>
 
-      <div className="overflow-hidden rounded-xl border border-[#111827]/8 bg-white">
+      {data.loading?.endpoints ? (
+        <TableBodySkeleton rows={4} />
+      ) : (
+        <div className="overflow-hidden rounded-xl border border-[#111827]/8 bg-white">
         <div className="overflow-x-auto">
           <table className="w-full border-collapse text-left">
             <thead>
@@ -536,6 +548,7 @@ export function EndpointsTab({
           </table>
         </div>
       </div>
+      )}
 
       <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
         <DialogContent className="max-w-xl p-6">
@@ -766,7 +779,9 @@ export function SchemasTab({
         </Button>
       </div>
 
-      {data.schemas.length === 0 ? (
+      {data.loading?.schemas ? (
+        <CardGridSkeleton cards={2} />
+      ) : data.schemas.length === 0 ? (
         <div className="rounded-xl border border-dashed border-[#111827]/15 bg-white p-12 text-center text-sm text-[#6b7487]">
           No schemas defined yet. Add a JSON schema to attach request and
           response contracts.

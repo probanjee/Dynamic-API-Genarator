@@ -84,3 +84,24 @@ kbd,
     linear-gradient(to bottom, rgba(17, 24, 39, 0.035) 1px, transparent 1px);
   background-size: 32px 32px;
 }
+
+@keyframes apiforge-shimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+.apiforge-skeleton {
+  background: linear-gradient(90deg, #eceff4 0%, #e2e6ee 50%, #eceff4 100%);
+  background-size: 200% 100%;
+  animation: apiforge-shimmer 1.8s linear infinite;
+}
+
+.apiforge-skeleton-dark {
+  background: linear-gradient(90deg, #161a24 0%, #1e2432 50%, #161a24 100%);
+  background-size: 200% 100%;
+  animation: apiforge-shimmer 1.8s linear infinite;
+}

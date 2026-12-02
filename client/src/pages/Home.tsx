@@ -1,16 +1,24 @@
-import React, { useEffect, useState } from "react";
+import React, { Suspense, lazy, useEffect, useState } from "react";
 import { motion } from "framer-motion";
 import { useAuth } from "@/_core/hooks/useAuth";
 import { AuthModal } from "@/components/apiforge/AuthModal";
 import { LandingPage } from "@/components/apiforge/LandingPage";
-import { WorkspaceShell } from "@/components/apiforge/WorkspaceShell";
+import {
+  PageSkeleton,
+  WorkspaceShellSkeleton,
+} from "@/components/apiforge/SkeletonBody";
+
+const WorkspaceShell = lazy(() =>
+  import("@/components/apiforge/WorkspaceShell").then(m => ({
+    default: m.WorkspaceShell,
+  }))
+);
 
 function Loading3DPage({ progress }: { progress: number }) {
-  const half = 42; // 84px cube half-depth
+  const half = 42;
 
   return (
     <div className="relative flex min-h-screen flex-col items-center justify-center bg-[#0b0d14] px-6 text-[#eef0f5] select-none">
-      {/* Subtle 3D Cube Stage */}
       <div className="relative flex flex-col items-center">
         <div
           className="flex h-36 w-36 items-center justify-center"
@@ -34,7 +42,6 @@ function Loading3DPage({ progress }: { progress: number }) {
             }}
             className="relative"
           >
-            {/* Front face */}
             <div
               className="absolute inset-0 flex items-center justify-center rounded-xl border border-white/15 bg-[#11141c] font-mono text-xl font-medium tracking-tight text-white"
               style={{
@@ -46,7 +53,6 @@ function Loading3DPage({ progress }: { progress: number }) {
               <span className="absolute right-2.5 bottom-2.5 h-2 w-2 rounded-full bg-[#dc2626]" />
             </div>
 
-            {/* Back face */}
             <div
               className="absolute inset-0 flex items-center justify-center rounded-xl border border-white/15 bg-[#11141c] font-mono text-lg text-[#a3a9b8]"
               style={{
@@ -56,7 +62,6 @@ function Loading3DPage({ progress }: { progress: number }) {
               {"{ }"}
             </div>
 
-            {/* Right face */}
             <div
               className="absolute inset-0 flex items-center justify-center rounded-xl border border-white/15 bg-[#1a1e28] font-mono text-xs text-[#eef0f5]"
               style={{
@@ -66,7 +71,6 @@ function Loading3DPage({ progress }: { progress: number }) {
               OAS 3.0
             </div>
 
-            {/* Left face */}
             <div
               className="absolute inset-0 flex items-center justify-center rounded-xl border border-white/15 bg-[#1a1e28] font-mono text-xs text-[#a3a9b8]"
               style={{
@@ -76,7 +80,6 @@ function Loading3DPage({ progress }: { progress: number }) {
               MongoDB
             </div>
 
-            {/* Top face */}
             <div
               className="absolute inset-0 rounded-xl border border-white/15 bg-[#232836]"
               style={{
@@ -84,7 +87,6 @@ function Loading3DPage({ progress }: { progress: number }) {
               }}
             />
 
-            {/* Bottom face */}
             <div
               className="absolute inset-0 rounded-xl border border-white/15 bg-[#07080d]"
               style={{
@@ -94,13 +96,11 @@ function Loading3DPage({ progress }: { progress: number }) {
           </motion.div>
         </div>
 
-        {/* Contact shadow under cube */}
         <div
           aria-hidden="true"
           className="mt-1 h-3 w-24 rounded-full bg-black/70 blur-md"
         />
 
-        {/* Quiet wordmark & progress */}
         <motion.div
           initial={{ opacity: 0, y: 8 }}
           animate={{ opacity: 1, y: 0 }}
@@ -141,7 +141,6 @@ export default function Home() {
     const frame = (now: number) => {
       const elapsed = now - start;
       const ratio = Math.min(elapsed / duration, 1);
-      // Ease out cubic for smooth percentage ramp
       const eased = 1 - Math.pow(1 - ratio, 3);
       setProgress(Math.round(eased * 100));
       if (ratio < 1) {
@@ -160,22 +159,29 @@ export default function Home() {
     setAuthModalOpen(true);
   };
 
-  if (loading || initializing) {
+  if (initializing) {
     return <Loading3DPage progress={progress} />;
+  }
+
+  // Slow-network fallback: once splash settles, render layout skeleton while session loads
+  if (loading) {
+    return <PageSkeleton />;
   }
 
   if (isAuthenticated || isDemo) {
     return (
       <>
-        <WorkspaceShell
-          isDemo={isDemo && !isAuthenticated}
-          user={user}
-          onLogout={async () => {
-            setIsDemo(false);
-            await logout();
-          }}
-          onExitDemoToAuth={() => openAuth("login")}
-        />
+        <Suspense fallback={<WorkspaceShellSkeleton />}>
+          <WorkspaceShell
+            isDemo={isDemo && !isAuthenticated}
+            user={user}
+            onLogout={async () => {
+              setIsDemo(false);
+              await logout();
+            }}
+            onExitDemoToAuth={() => openAuth("login")}
+          />
+        </Suspense>
         <AuthModal
           open={authModalOpen}
           onOpenChange={setAuthModalOpen}
