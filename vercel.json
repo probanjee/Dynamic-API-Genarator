@@ -3,7 +3,15 @@
   "outputDirectory": "dist/public",
   "rewrites": [
     {
-      "source": "/(.*)",
+      "source": "/api/(.*)",
+      "destination": "/api/index"
+    },
+    {
+      "source": "/storage/(.*)",
+      "destination": "/api/index"
+    },
+    {
+      "source": "/((?!api/|storage/).*)",
       "destination": "/index.html"
     }
   ]

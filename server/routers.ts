@@ -1,22 +1,121 @@
-import { COOKIE_NAME } from "@shared/const";
-import { getSessionCookieOptions } from "./_core/cookies";
-import { systemRouter } from "./_core/systemRouter";
-import { publicProcedure, protectedProcedure, router } from "./_core/trpc";
-import { getDb } from "./db";
-import { 
-  projects, endpoints, schemas, middlewareConfigs, securityScans, generatedArtifacts, auditLogs, projectMembers,
-  Project, InsertProject, Endpoint, InsertEndpoint, SchemaEntity, InsertSchemaEntity,
-  MiddlewareConfig, InsertMiddlewareConfig, SecurityScan, InsertSecurityScan, GeneratedArtifact, ProjectMember
-} from "../drizzle/schema";
-import { eq, desc, and } from "drizzle-orm";
+import { TRPCError } from "@trpc/server";
 import { z } from "zod";
-import { storagePut } from "./storage";
+import {
+  analyzeSecurityPosture,
+  buildOpenApiSpec,
+  generateBackendCode,
+  synthesizeSampleFromSchema,
+  toYaml,
+} from "../shared/codegen";
+import { COOKIE_NAME, ONE_YEAR_MS } from "../shared/const";
+import { ENV } from "./_core/env";
+import { getSessionCookieOptions } from "./_core/cookies";
 import { invokeLLM } from "./_core/llm";
+import { sdk } from "./_core/sdk";
+import { systemRouter } from "./_core/systemRouter";
+import { protectedProcedure, publicProcedure, router } from "./_core/trpc";
+import * as db from "./db";
+import { storagePut } from "./storage";
+
+async function requireOwnedProject(projectId: string, userId: string) {
+  const project = await db.getProjectById(projectId, userId);
+  if (!project) {
+    throw new TRPCError({ code: "NOT_FOUND", message: "Project not found" });
+  }
+  return project;
+}
 
 export const appRouter = router({
   system: systemRouter,
+
   auth: router({
     me: publicProcedure.query(opts => opts.ctx.user),
+
+    status: publicProcedure.query(async () => {
+      return await db.getDbStatus();
+    }),
+
+    register: publicProcedure
+      .input(
+        z.object({
+          name: z.string().trim().min(1, "Name is required").max(80),
+          email: z.string().trim().email("Valid email is required"),
+          password: z
+            .string()
+            .min(8, "Password must be at least 8 characters")
+            .max(128),
+        })
+      )
+      .mutation(async ({ ctx, input }) => {
+        try {
+          const user = await db.registerLocalUser(input);
+          const sessionToken = await sdk.createSessionToken(user.openId, {
+            name: user.name || user.email || "Developer",
+            expiresInMs: ONE_YEAR_MS,
+          });
+          const cookieOptions = getSessionCookieOptions(ctx.req);
+          ctx.res.cookie(COOKIE_NAME, sessionToken, {
+            ...cookieOptions,
+            maxAge: ONE_YEAR_MS,
+          });
+          return {
+            user: db.toPublicUser(user),
+            sessionToken,
+          };
+        } catch (err) {
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message: err instanceof Error ? err.message : "Registration failed",
+          });
+        }
+      }),
+
+    login: publicProcedure
+      .input(
+        z.object({
+          email: z.string().trim().email("Valid email is required"),
+          password: z.string().min(1, "Password is required"),
+        })
+      )
+      .mutation(async ({ ctx, input }) => {
+        const status = await db.getDbStatus();
+        if (!status.connected) {
+          throw new TRPCError({
+            code: "PRECONDITION_FAILED",
+            message:
+              "MongoDB is not configured. Set MONGODB_URI or open the demo workspace.",
+          });
+        }
+
+        const user = await db.getUserByEmail(input.email);
+        if (
+          !user ||
+          !user.passwordHash ||
+          !db.verifyPassword(input.password, user.passwordHash)
+        ) {
+          throw new TRPCError({
+            code: "UNAUTHORIZED",
+            message: "Invalid email or password",
+          });
+        }
+
+        await db.touchUserSignIn(user.openId, new Date());
+        const sessionToken = await sdk.createSessionToken(user.openId, {
+          name: user.name || user.email || "Developer",
+          expiresInMs: ONE_YEAR_MS,
+        });
+        const cookieOptions = getSessionCookieOptions(ctx.req);
+        ctx.res.cookie(COOKIE_NAME, sessionToken, {
+          ...cookieOptions,
+          maxAge: ONE_YEAR_MS,
+        });
+
+        return {
+          user: db.toPublicUser(user),
+          sessionToken,
+        };
+      }),
+
     logout: publicProcedure.mutation(({ ctx }) => {
       const cookieOptions = getSessionCookieOptions(ctx.req);
       ctx.res.clearCookie(COOKIE_NAME, { ...cookieOptions, maxAge: -1 });
@@ -26,514 +125,580 @@ export const appRouter = router({
 
   projects: router({
     list: protectedProcedure.query(async ({ ctx }) => {
-      const db = await getDb();
-      if (!db) return [];
-      return await db.select().from(projects).where(eq(projects.userId, ctx.user.id)).orderBy(desc(projects.updatedAt));
+      return await db.listProjectsByUser(ctx.user.id);
     }),
-    get: protectedProcedure.input(z.object({ id: z.number() })).query(async ({ ctx, input }) => {
-      const db = await getDb();
-      if (!db) throw new Error("Database not available");
-      const [proj] = await db.select().from(projects).where(and(eq(projects.id, input.id), eq(projects.userId, ctx.user.id))).limit(1);
-      if (!proj) throw new Error("Project not found");
-      return proj;
-    }),
-    create: protectedProcedure.input(z.object({
-      name: z.string().min(1, "Project name is required"),
-      description: z.string().optional(),
-      version: z.string().default("1.0.0"),
-      baseUrl: z.string().default("https://api.example.com"),
-      tags: z.array(z.string()).optional(),
-    })).mutation(async ({ ctx, input }) => {
-      const db = await getDb();
-      if (!db) throw new Error("Database not available");
-      const projectName = input.name || "Untitled API Project";
-      const slug = projectName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '') || 'api-project';
-      const [result] = await db.insert(projects).values({
-        userId: ctx.user.id,
-        name: input.name,
-        slug,
-        description: input.description || "",
-        version: input.version,
-        baseUrl: input.baseUrl,
-        tags: input.tags || ["Core", "REST"],
-      });
-      const insertId = Number(result.insertId);
-      
-      // Seed default middleware
-      await db.insert(middlewareConfigs).values([
-        { projectId: insertId, name: "JWT Authentication", type: "auth", enabled: 1, config: { header: "Authorization", scheme: "Bearer" } },
-        { projectId: insertId, name: "Global Rate Limiter", type: "rate_limit", enabled: 1, config: { limit: 100, window: "60s" } }
-      ]);
 
-      return { id: insertId, success: true };
-    }),
-    update: protectedProcedure.input(z.object({
-      id: z.number(),
-      name: z.string().min(1),
-      description: z.string().optional(),
-      version: z.string(),
-      baseUrl: z.string(),
-      tags: z.array(z.string()).optional(),
-    })).mutation(async ({ ctx, input }) => {
-      const db = await getDb();
-      if (!db) throw new Error("Database not available");
-      await db.update(projects).set({
-        name: input.name,
-        description: input.description,
-        version: input.version,
-        baseUrl: input.baseUrl,
-        tags: input.tags,
-      }).where(and(eq(projects.id, input.id), eq(projects.userId, ctx.user.id)));
-      return { success: true };
-    }),
-    delete: protectedProcedure.input(z.object({ id: z.number() })).mutation(async ({ ctx, input }) => {
-      const db = await getDb();
-      if (!db) throw new Error("Database not available");
-      await db.delete(projects).where(and(eq(projects.id, input.id), eq(projects.userId, ctx.user.id)));
-      return { success: true };
-    })
+    get: protectedProcedure
+      .input(z.object({ id: z.string().min(1) }))
+      .query(async ({ ctx, input }) => {
+        return await requireOwnedProject(input.id, ctx.user.id);
+      }),
+
+    create: protectedProcedure
+      .input(
+        z.object({
+          name: z.string().trim().min(1, "Project name is required"),
+          description: z.string().optional(),
+          version: z.string().default("1.0.0"),
+          baseUrl: z.string().default("https://api.example.com"),
+          tags: z.array(z.string()).optional(),
+        })
+      )
+      .mutation(async ({ ctx, input }) => {
+        const slug =
+          input.name
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, "-")
+            .replace(/(^-|-$)/g, "") || "api-project";
+
+        const created = await db.createProject({
+          userId: ctx.user.id,
+          name: input.name,
+          slug,
+          description: input.description || "",
+          version: input.version,
+          baseUrl: input.baseUrl,
+          tags: input.tags || ["Core", "REST"],
+        });
+
+        await db.recordAuditLog({
+          projectId: created.id,
+          userId: ctx.user.id,
+          action: "project.created",
+          details: `Created project ${created.name} (v${created.version})`,
+        });
+
+        return { id: created.id, success: true };
+      }),
+
+    update: protectedProcedure
+      .input(
+        z.object({
+          id: z.string().min(1),
+          name: z.string().trim().min(1),
+          description: z.string().optional(),
+          version: z.string(),
+          baseUrl: z.string(),
+          tags: z.array(z.string()).optional(),
+        })
+      )
+      .mutation(async ({ ctx, input }) => {
+        const updated = await db.updateProject(input.id, ctx.user.id, {
+          name: input.name,
+          description: input.description ?? "",
+          version: input.version,
+          baseUrl: input.baseUrl,
+          tags: input.tags,
+        });
+        if (!updated) {
+          throw new TRPCError({ code: "NOT_FOUND", message: "Project not found" });
+        }
+        return { success: true };
+      }),
+
+    delete: protectedProcedure
+      .input(z.object({ id: z.string().min(1) }))
+      .mutation(async ({ ctx, input }) => {
+        const deleted = await db.deleteProject(input.id, ctx.user.id);
+        if (!deleted) {
+          throw new TRPCError({ code: "NOT_FOUND", message: "Project not found" });
+        }
+        return { success: true };
+      }),
   }),
 
   team: router({
-    list: protectedProcedure.input(z.object({ projectId: z.number() })).query(async ({ input }) => {
-      const db = await getDb();
-      if (!db) return [];
-      return await db.select().from(projectMembers).where(eq(projectMembers.projectId, input.projectId));
-    }),
-    invite: protectedProcedure.input(z.object({
-      projectId: z.number(),
-      email: z.string().email(),
-      role: z.enum(["OWNER", "ADMIN", "DEVELOPER", "VIEWER"]),
-    })).mutation(async ({ input }) => {
-      const db = await getDb();
-      if (!db) throw new Error("Database not available");
-      await db.insert(projectMembers).values({
-        projectId: input.projectId,
-        email: input.email,
-        role: input.role,
-      });
-      return { success: true };
-    }),
-    remove: protectedProcedure.input(z.object({ id: z.number() })).mutation(async ({ input }) => {
-      const db = await getDb();
-      if (!db) throw new Error("Database not available");
-      await db.delete(projectMembers).where(eq(projectMembers.id, input.id));
-      return { success: true };
-    })
+    list: protectedProcedure
+      .input(z.object({ projectId: z.string().min(1) }))
+      .query(async ({ ctx, input }) => {
+        await requireOwnedProject(input.projectId, ctx.user.id);
+        return await db.listProjectMembers(input.projectId);
+      }),
+
+    invite: protectedProcedure
+      .input(
+        z.object({
+          projectId: z.string().min(1),
+          email: z.string().email(),
+          role: z.enum(["OWNER", "ADMIN", "DEVELOPER", "VIEWER"]),
+        })
+      )
+      .mutation(async ({ ctx, input }) => {
+        await requireOwnedProject(input.projectId, ctx.user.id);
+        await db.addProjectMember({
+          projectId: input.projectId,
+          email: input.email.toLowerCase(),
+          role: input.role,
+        });
+        await db.recordAuditLog({
+          projectId: input.projectId,
+          userId: ctx.user.id,
+          action: "team.invited",
+          details: `Invited ${input.email} as ${input.role}`,
+        });
+        return { success: true };
+      }),
+
+    remove: protectedProcedure
+      .input(
+        z.object({
+          id: z.string().min(1),
+          projectId: z.string().min(1).optional(),
+        })
+      )
+      .mutation(async ({ ctx, input }) => {
+        if (input.projectId) {
+          await requireOwnedProject(input.projectId, ctx.user.id);
+        }
+        await db.removeProjectMember(input.id, input.projectId);
+        return { success: true };
+      }),
   }),
 
   mock: router({
-    test: protectedProcedure.input(z.object({
-      method: z.string(),
-      path: z.string(),
-      headers: z.any().optional(),
-      body: z.any().optional(),
-    })).mutation(async ({ input }) => {
-      const latency = Math.floor(Math.random() * 45) + 15; // 15ms - 60ms
-      const status = input.method === "POST" ? 201 : 200;
-      return {
-        status,
-        latencyMs: latency,
-        headers: {
-          "content-type": "application/json",
-          "x-apiforge-mock": "true",
-          "x-request-id": `req_${Math.random().toString(36).substring(7)}`
-        },
-        data: {
-          success: true,
-          method: input.method,
-          path: input.path,
-          receivedBody: input.body || null,
-          message: "Mock test executed successfully against APIForge virtual gateway."
+    test: protectedProcedure
+      .input(
+        z.object({
+          projectId: z.string().min(1).optional(),
+          method: z.string(),
+          path: z.string(),
+          headers: z.record(z.string(), z.string()).optional(),
+          body: z.unknown().optional(),
+        })
+      )
+      .mutation(async ({ ctx, input }) => {
+        const started = Date.now();
+        let matchedEndpoint: Awaited<ReturnType<typeof db.listEndpoints>>[number] | undefined;
+        let samplePayload: Record<string, unknown> | null = null;
+
+        if (input.projectId) {
+          await requireOwnedProject(input.projectId, ctx.user.id);
+          const [projEndpoints, projSchemas] = await Promise.all([
+            db.listEndpoints(input.projectId),
+            db.listSchemas(input.projectId),
+          ]);
+          matchedEndpoint = projEndpoints.find(
+            ep =>
+              ep.method === input.method.toUpperCase() &&
+              ep.path === input.path
+          );
+          if (matchedEndpoint?.responseSchemaId) {
+            const schema = projSchemas.find(
+              s => s.id === matchedEndpoint?.responseSchemaId
+            );
+            samplePayload = synthesizeSampleFromSchema(schema);
+          }
         }
-      };
-    })
+
+        const latency = Math.max(12, Date.now() - started + 18);
+        const status =
+          matchedEndpoint?.responseStatusCode ??
+          (input.method.toUpperCase() === "POST" ? 201 : 200);
+
+        return {
+          status,
+          latencyMs: latency,
+          headers: {
+            "content-type": "application/json",
+            "x-apiforge-mock": "true",
+            "x-request-id": `req_${Math.random().toString(36).slice(2, 10)}`,
+          },
+          data: samplePayload ?? {
+            success: true,
+            method: input.method.toUpperCase(),
+            path: input.path,
+            receivedBody: input.body ?? null,
+            matchedRoute: Boolean(matchedEndpoint),
+          },
+        };
+      }),
   }),
 
   endpoints: router({
-    list: protectedProcedure.input(z.object({ projectId: z.number() })).query(async ({ input }) => {
-      const db = await getDb();
-      if (!db) return [];
-      return await db.select().from(endpoints).where(eq(endpoints.projectId, input.projectId)).orderBy(endpoints.path);
-    }),
-    save: protectedProcedure.input(z.object({
-      id: z.number().optional(),
-      projectId: z.number(),
-      method: z.enum(["GET", "POST", "PUT", "DELETE", "PATCH"]),
-      path: z.string().min(1),
-      summary: z.string().optional(),
-      description: z.string().optional(),
-      parameters: z.any().optional(),
-      requestBodySchemaId: z.number().nullable().optional(),
-      responseSchemaId: z.number().nullable().optional(),
-      responseStatusCode: z.number().default(200),
-      authentication: z.string().default("jwt"),
-      middleware: z.any().optional(),
-      rateLimit: z.string().default("100/min"),
-    })).mutation(async ({ input }) => {
-      const db = await getDb();
-      if (!db) throw new Error("Database not available");
-      
-      const payload = {
-        projectId: input.projectId,
-        method: input.method,
-        path: input.path,
-        summary: input.summary || "",
-        description: input.description || "",
-        parameters: input.parameters || [],
-        requestBodySchemaId: input.requestBodySchemaId || null,
-        responseSchemaId: input.responseSchemaId || null,
-        responseStatusCode: input.responseStatusCode,
-        authentication: input.authentication,
-        middleware: input.middleware || ["validation", "rate_limit", "logging"],
-        rateLimit: input.rateLimit,
-      };
+    list: protectedProcedure
+      .input(z.object({ projectId: z.string().min(1) }))
+      .query(async ({ ctx, input }) => {
+        await requireOwnedProject(input.projectId, ctx.user.id);
+        return await db.listEndpoints(input.projectId);
+      }),
 
-      if (input.id) {
-        await db.update(endpoints).set(payload).where(eq(endpoints.id, input.id));
-        return { id: input.id, success: true };
-      } else {
-        const [res] = await db.insert(endpoints).values(payload);
-        return { id: Number(res.insertId), success: true };
-      }
-    }),
-    delete: protectedProcedure.input(z.object({ id: z.number() })).mutation(async ({ input }) => {
-      const db = await getDb();
-      if (!db) throw new Error("Database not available");
-      await db.delete(endpoints).where(eq(endpoints.id, input.id));
-      return { success: true };
-    })
+    save: protectedProcedure
+      .input(
+        z.object({
+          id: z.string().min(1).optional(),
+          projectId: z.string().min(1),
+          method: z.enum(["GET", "POST", "PUT", "DELETE", "PATCH"]),
+          path: z.string().min(1),
+          summary: z.string().optional(),
+          description: z.string().optional(),
+          parameters: z
+            .array(
+              z.object({
+                name: z.string(),
+                in: z.enum(["query", "path", "header", "cookie"]),
+                required: z.boolean().optional(),
+                type: z.string().optional(),
+                description: z.string().optional(),
+              })
+            )
+            .optional(),
+          requestBodySchemaId: z.string().nullable().optional(),
+          responseSchemaId: z.string().nullable().optional(),
+          responseStatusCode: z.number().default(200),
+          authentication: z.string().default("jwt"),
+          middleware: z.array(z.string()).optional(),
+          rateLimit: z.string().default("100/min"),
+        })
+      )
+      .mutation(async ({ ctx, input }) => {
+        await requireOwnedProject(input.projectId, ctx.user.id);
+        const saved = await db.saveEndpoint(input);
+        await db.recordAuditLog({
+          projectId: input.projectId,
+          userId: ctx.user.id,
+          action: input.id ? "endpoint.updated" : "endpoint.created",
+          details: `${saved.method} ${saved.path}`,
+        });
+        return { id: saved.id, success: true };
+      }),
+
+    delete: protectedProcedure
+      .input(
+        z.object({
+          id: z.string().min(1),
+          projectId: z.string().min(1).optional(),
+        })
+      )
+      .mutation(async ({ ctx, input }) => {
+        if (input.projectId) {
+          await requireOwnedProject(input.projectId, ctx.user.id);
+        }
+        await db.deleteEndpoint(input.id);
+        return { success: true };
+      }),
   }),
 
   schemas: router({
-    list: protectedProcedure.input(z.object({ projectId: z.number() })).query(async ({ input }) => {
-      const db = await getDb();
-      if (!db) return [];
-      return await db.select().from(schemas).where(eq(schemas.projectId, input.projectId));
-    }),
-    save: protectedProcedure.input(z.object({
-      id: z.number().optional(),
-      projectId: z.number(),
-      name: z.string().optional().default("NewSchema"),
-      description: z.string().optional(),
-      definition: z.any(), // JSON schema object or fields array
-    })).mutation(async ({ input }) => {
-      const db = await getDb();
-      if (!db) throw new Error("Database not available");
-      const payload = {
-        projectId: input.projectId,
-        name: input.name,
-        description: input.description || "",
-        definition: input.definition || { type: "object", properties: {} },
-      };
-      if (input.id) {
-        await db.update(schemas).set(payload).where(eq(schemas.id, input.id));
-        return { id: input.id, success: true };
-      } else {
-        const [res] = await db.insert(schemas).values(payload);
-        return { id: Number(res.insertId), success: true };
-      }
-    }),
-    delete: protectedProcedure.input(z.object({ id: z.number() })).mutation(async ({ input }) => {
-      const db = await getDb();
-      if (!db) throw new Error("Database not available");
-      await db.delete(schemas).where(eq(schemas.id, input.id));
-      return { success: true };
-    })
+    list: protectedProcedure
+      .input(z.object({ projectId: z.string().min(1) }))
+      .query(async ({ ctx, input }) => {
+        await requireOwnedProject(input.projectId, ctx.user.id);
+        return await db.listSchemas(input.projectId);
+      }),
+
+    save: protectedProcedure
+      .input(
+        z.object({
+          id: z.string().min(1).optional(),
+          projectId: z.string().min(1),
+          name: z.string().trim().min(1).default("NewSchema"),
+          description: z.string().optional(),
+          definition: z.record(z.string(), z.unknown()),
+        })
+      )
+      .mutation(async ({ ctx, input }) => {
+        await requireOwnedProject(input.projectId, ctx.user.id);
+        const saved = await db.saveSchema(input);
+        await db.recordAuditLog({
+          projectId: input.projectId,
+          userId: ctx.user.id,
+          action: input.id ? "schema.updated" : "schema.created",
+          details: saved.name,
+        });
+        return { id: saved.id, success: true };
+      }),
+
+    delete: protectedProcedure
+      .input(
+        z.object({
+          id: z.string().min(1),
+          projectId: z.string().min(1).optional(),
+        })
+      )
+      .mutation(async ({ ctx, input }) => {
+        if (input.projectId) {
+          await requireOwnedProject(input.projectId, ctx.user.id);
+        }
+        await db.deleteSchema(input.id);
+        return { success: true };
+      }),
   }),
 
   middleware: router({
-    list: protectedProcedure.input(z.object({ projectId: z.number() })).query(async ({ input }) => {
-      const db = await getDb();
-      if (!db) return [];
-      return await db.select().from(middlewareConfigs).where(eq(middlewareConfigs.projectId, input.projectId));
-    }),
-    save: protectedProcedure.input(z.object({
-      id: z.number().optional(),
-      projectId: z.number(),
-      name: z.string(),
-      type: z.string(),
-      enabled: z.number(),
-      config: z.any(),
-    })).mutation(async ({ input }) => {
-      const db = await getDb();
-      if (!db) throw new Error("Database not available");
-      const payload = {
-        projectId: input.projectId,
-        name: input.name,
-        type: input.type,
-        enabled: input.enabled,
-        config: input.config,
-      };
-      if (input.id) {
-        await db.update(middlewareConfigs).set(payload).where(eq(middlewareConfigs.id, input.id));
-        return { id: input.id, success: true };
-      } else {
-        const [res] = await db.insert(middlewareConfigs).values(payload);
-        return { id: Number(res.insertId), success: true };
-      }
-    }),
-    delete: protectedProcedure.input(z.object({ id: z.number() })).mutation(async ({ input }) => {
-      const db = await getDb();
-      if (!db) throw new Error("Database not available");
-      await db.delete(middlewareConfigs).where(eq(middlewareConfigs.id, input.id));
-      return { success: true };
-    })
+    list: protectedProcedure
+      .input(z.object({ projectId: z.string().min(1) }))
+      .query(async ({ ctx, input }) => {
+        await requireOwnedProject(input.projectId, ctx.user.id);
+        return await db.listMiddleware(input.projectId);
+      }),
+
+    save: protectedProcedure
+      .input(
+        z.object({
+          id: z.string().min(1).optional(),
+          projectId: z.string().min(1),
+          name: z.string().min(1),
+          type: z.string().min(1),
+          enabled: z.number(),
+          config: z.record(z.string(), z.unknown()),
+        })
+      )
+      .mutation(async ({ ctx, input }) => {
+        await requireOwnedProject(input.projectId, ctx.user.id);
+        const saved = await db.saveMiddleware(input);
+        return { id: saved.id, success: true };
+      }),
+
+    delete: protectedProcedure
+      .input(
+        z.object({
+          id: z.string().min(1),
+          projectId: z.string().min(1).optional(),
+        })
+      )
+      .mutation(async ({ ctx, input }) => {
+        if (input.projectId) {
+          await requireOwnedProject(input.projectId, ctx.user.id);
+        }
+        await db.deleteMiddleware(input.id);
+        return { success: true };
+      }),
   }),
 
   security: router({
-    scan: protectedProcedure.input(z.object({ projectId: z.number() })).mutation(async ({ input }) => {
-      const db = await getDb();
-      if (!db) throw new Error("Database not available");
+    scan: protectedProcedure
+      .input(z.object({ projectId: z.string().min(1) }))
+      .mutation(async ({ ctx, input }) => {
+        await requireOwnedProject(input.projectId, ctx.user.id);
+        const [projEndpoints, projMiddleware] = await Promise.all([
+          db.listEndpoints(input.projectId),
+          db.listMiddleware(input.projectId),
+        ]);
 
-      const projEndpoints = await db.select().from(endpoints).where(eq(endpoints.projectId, input.projectId));
-      
-      const findings: Array<{ title: string; severity: "HIGH" | "MEDIUM" | "LOW"; description: string; recommendation: string }> = [];
-      let score = 100;
+        const { score, findings } = analyzeSecurityPosture(
+          projEndpoints,
+          projMiddleware
+        );
 
-      for (const ep of projEndpoints) {
-        if (!ep.authentication || ep.authentication === "none") {
-          findings.push({
-            title: `Unauthenticated Endpoint: ${ep.method} ${ep.path}`,
-            severity: "HIGH",
-            description: "Endpoint does not enforce any authentication mechanism (JWT, API Key, or OAuth2).",
-            recommendation: "Enable JWT or API Key authentication on sensitive routes."
-          });
-          score -= 15;
-        }
-        if (ep.method === "POST" || ep.method === "PUT" || ep.method === "PATCH") {
-          if (!ep.requestBodySchemaId) {
-            findings.push({
-              title: `Missing Request Schema: ${ep.method} ${ep.path}`,
-              severity: "MEDIUM",
-              description: "Mutation endpoint lacks a defined request body schema, risking injection or malformed data.",
-              recommendation: "Attach a validated JSON schema to the request body."
-            });
-            score -= 10;
-          }
-        }
-      }
-
-      if (findings.length === 0) {
-        findings.push({
-          title: "Robust Security Posture",
-          severity: "LOW",
-          description: "All endpoints have authentication and validation rules configured.",
-          recommendation: "Continue adhering to zero-trust principles."
+        await db.createSecurityScan({
+          projectId: input.projectId,
+          score,
+          findings,
         });
-      }
+        await db.recordAuditLog({
+          projectId: input.projectId,
+          userId: ctx.user.id,
+          action: "security.scanned",
+          details: `Security score ${score}/100 (${findings.length} items)`,
+        });
 
-      score = Math.max(20, score);
+        return { score, findings };
+      }),
 
-      await db.insert(securityScans).values({
-        projectId: input.projectId,
-        score,
-        findings,
-      });
-
-      return { score, findings };
-    }),
-    latest: protectedProcedure.input(z.object({ projectId: z.number() })).query(async ({ input }) => {
-      const db = await getDb();
-      if (!db) return null;
-      const [scan] = await db.select().from(securityScans).where(eq(securityScans.projectId, input.projectId)).orderBy(desc(securityScans.createdAt)).limit(1);
-      return scan || null;
-    })
+    latest: protectedProcedure
+      .input(z.object({ projectId: z.string().min(1) }))
+      .query(async ({ ctx, input }) => {
+        await requireOwnedProject(input.projectId, ctx.user.id);
+        return await db.getLatestSecurityScan(input.projectId);
+      }),
   }),
 
   generator: router({
-    exportOpenAPI: protectedProcedure.input(z.object({ projectId: z.number(), format: z.enum(["json", "yaml"]) })).mutation(async ({ input }) => {
-      const db = await getDb();
-      if (!db) throw new Error("Database not available");
+    exportOpenAPI: protectedProcedure
+      .input(
+        z.object({
+          projectId: z.string().min(1),
+          format: z.enum(["json", "yaml"]),
+        })
+      )
+      .mutation(async ({ ctx, input }) => {
+        const proj = await requireOwnedProject(input.projectId, ctx.user.id);
+        const [projEndpoints, projSchemas] = await Promise.all([
+          db.listEndpoints(input.projectId),
+          db.listSchemas(input.projectId),
+        ]);
 
-      const [proj] = await db.select().from(projects).where(eq(projects.id, input.projectId)).limit(1);
-      const projEndpoints = await db.select().from(endpoints).where(eq(endpoints.projectId, input.projectId));
-      const projSchemas = await db.select().from(schemas).where(eq(schemas.projectId, input.projectId));
+        const openApiSpec = buildOpenApiSpec(proj, projEndpoints, projSchemas);
+        const content =
+          input.format === "yaml"
+            ? toYaml(openApiSpec)
+            : JSON.stringify(openApiSpec, null, 2);
+        const ext = input.format === "yaml" ? "yaml" : "json";
+        const contentType =
+          input.format === "yaml" ? "application/yaml" : "application/json";
+        const filename = `${proj.slug || "api"}-openapi.${ext}`;
 
-      const schemaMap: Record<number, any> = {};
-      for (const s of projSchemas) {
-        schemaMap[s.id] = s.definition;
-      }
-
-      const paths: Record<string, any> = {};
-      for (const ep of projEndpoints) {
-        if (!paths[ep.path]) paths[ep.path] = {};
-        const methodKey = ep.method.toLowerCase();
-        
-        const reqSchema = ep.requestBodySchemaId ? schemaMap[ep.requestBodySchemaId] : { type: "object", properties: {} };
-        const resSchema = ep.responseSchemaId ? schemaMap[ep.responseSchemaId] : { type: "object", properties: { success: { type: "boolean" } } };
-
-        paths[ep.path][methodKey] = {
-          summary: ep.summary || `${ep.method} ${ep.path}`,
-          description: ep.description || "",
-          parameters: (ep.parameters as any[] || []).map((p: any) => ({
-            name: p.name,
-            in: p.in || "query",
-            required: p.required || false,
-            schema: { type: p.type || "string" }
-          })),
-          requestBody: ["POST", "PUT", "PATCH"].includes(ep.method) ? {
-            content: {
-              "application/json": {
-                schema: reqSchema
-              }
-            }
-          } : undefined,
-          responses: {
-            [ep.responseStatusCode.toString()]: {
-              description: "Successful response",
-              content: {
-                "application/json": {
-                  schema: resSchema
-                }
-              }
-            }
-          },
-          security: ep.authentication !== "none" ? [{ bearerAuth: [] }] : []
-        };
-      }
-
-      const openApiSpec = {
-        openapi: "3.0.3",
-        info: {
-          title: proj?.name || "APIForge Project",
-          version: proj?.version || "1.0.0",
-          description: proj?.description || "Generated by APIForge",
-        },
-        servers: [{ url: proj?.baseUrl || "https://api.example.com" }],
-        paths,
-        components: {
-          securitySchemes: {
-            bearerAuth: {
-              type: "http",
-              scheme: "bearer",
-              bearerFormat: "JWT"
-            }
-          },
-          schemas: Object.fromEntries(projSchemas.map(s => [s.name, s.definition]))
+        let fileUrl = "";
+        if (ENV.forgeApiUrl && ENV.forgeApiKey) {
+          const uploaded = await storagePut(
+            `exports/${filename}`,
+            Buffer.from(content),
+            contentType
+          );
+          fileUrl = uploaded.url;
         }
-      };
 
-      const content = input.format === "yaml" ? JSON.stringify(openApiSpec, null, 2) : JSON.stringify(openApiSpec, null, 2);
-      const filename = `${proj?.slug || 'api'}-openapi.${input.format === 'yaml' ? 'json' : 'json'}`;
-      const { url } = await storagePut(`exports/${filename}`, Buffer.from(content), "application/json");
+        const artifact = await db.createGeneratedArtifact({
+          projectId: input.projectId,
+          runtime: "openapi",
+          fileKey: `exports/${filename}`,
+          fileUrl,
+          format: ext,
+          content,
+        });
 
-      await db.insert(generatedArtifacts).values({
-        projectId: input.projectId,
-        runtime: "openapi",
-        fileKey: `exports/${filename}`,
-        fileUrl: url,
-        format: input.format,
-      });
+        await db.recordAuditLog({
+          projectId: input.projectId,
+          userId: ctx.user.id,
+          action: "generator.openapi",
+          details: `Exported ${filename}`,
+        });
 
-      return { url, spec: openApiSpec };
-    }),
+        return {
+          url: artifact.fileUrl,
+          filename,
+          content,
+          spec: openApiSpec,
+        };
+      }),
 
-    generateCode: protectedProcedure.input(z.object({ projectId: z.number(), runtime: z.enum(["fastapi", "express"]) })).mutation(async ({ input }) => {
-      const db = await getDb();
-      if (!db) throw new Error("Database not available");
+    generateCode: protectedProcedure
+      .input(
+        z.object({
+          projectId: z.string().min(1),
+          runtime: z.enum(["fastapi", "express"]),
+        })
+      )
+      .mutation(async ({ ctx, input }) => {
+        const proj = await requireOwnedProject(input.projectId, ctx.user.id);
+        const [projEndpoints, projSchemas, projMiddleware] = await Promise.all([
+          db.listEndpoints(input.projectId),
+          db.listSchemas(input.projectId),
+          db.listMiddleware(input.projectId),
+        ]);
 
-      const [proj] = await db.select().from(projects).where(eq(projects.id, input.projectId)).limit(1);
-      const projEndpoints = await db.select().from(endpoints).where(eq(endpoints.projectId, input.projectId));
-      const projSchemas = await db.select().from(schemas).where(eq(schemas.projectId, input.projectId));
+        const codeContent = generateBackendCode(
+          input.runtime,
+          proj,
+          projEndpoints,
+          projSchemas,
+          projMiddleware
+        );
 
-      let codeContent = "";
-      if (input.runtime === "fastapi") {
-        codeContent = `'''
-Generated by APIForge for FastAPI
-Project: ${proj?.name} (v${proj?.version})
-Endpoints: ${projEndpoints.length}
-'''
-from fastapi import FastAPI, Depends, HTTPException, status
-from pydantic import BaseModel, Field
-from typing import List, Optional
+        const ext = input.runtime === "fastapi" ? "py" : "mjs";
+        const filename = `${proj.slug || "api"}-${input.runtime}.${ext}`;
 
-app = FastAPI(title="${proj?.name}", version="${proj?.version}")
+        let fileUrl = "";
+        if (ENV.forgeApiUrl && ENV.forgeApiKey) {
+          const uploaded = await storagePut(
+            `code/${filename}`,
+            Buffer.from(codeContent),
+            "text/plain"
+          );
+          fileUrl = uploaded.url;
+        }
 
-# Schemas
-${projSchemas.map(s => {
-  const def = s.definition as any;
-  const props = def?.properties || {};
-  const fields = Object.entries(props).map(([k, v]: [string, any]) => `    ${k}: ${v.type === 'number' ? 'float' : 'str'} = "${v.default || ''}"`).join('\n');
-  return `class ${s.name}(BaseModel):\n${fields || '    id: Optional[int] = None'}\n`;
-}).join('\n')}
+        const artifact = await db.createGeneratedArtifact({
+          projectId: input.projectId,
+          runtime: input.runtime,
+          fileKey: `code/${filename}`,
+          fileUrl,
+          format: ext,
+          content: codeContent,
+        });
 
-# Endpoints
-${projEndpoints.map(ep => {
-  const pyPath = ep.path.replace(/{([^}]+)}/g, '{$1}');
-  return `@app.${ep.method.toLowerCase()}("${pyPath}")
-async def ${ep.method.toLowerCase()}_${ep.path.replace(/[^a-zA-Z0-9]/g, '_')}(req_data: dict = None):
-    # Middleware & validation applied
-    return {"status": "success", "endpoint": "${ep.path}", "data": req_data}
-`;
-}).join('\n')}
-`;
-      } else {
-        codeContent = `/*
-Generated by APIForge for Express.js
-Project: ${proj?.name} (v${proj?.version})
-Endpoints: ${projEndpoints.length}
-*/
+        await db.recordAuditLog({
+          projectId: input.projectId,
+          userId: ctx.user.id,
+          action: "generator.scaffold",
+          details: `Generated ${filename}`,
+        });
 
-const express = require('express');
-const app = express();
-app.use(express.json());
+        return { url: artifact.fileUrl, filename, code: codeContent };
+      }),
 
-// Middleware & Auth
-app.use((req, res, next) => {
-  console.log(\`[\${new Date().toISOString()}] \${req.method} \${req.url}\`);
-  next();
-});
+    listArtifacts: protectedProcedure
+      .input(z.object({ projectId: z.string().min(1) }))
+      .query(async ({ ctx, input }) => {
+        await requireOwnedProject(input.projectId, ctx.user.id);
+        return await db.listGeneratedArtifacts(input.projectId);
+      }),
+  }),
 
-// Endpoints
-${projEndpoints.map(ep => {
-  const expPath = ep.path.replace(/{([^}]+)}/g, ':$1');
-  return `app.${ep.method.toLowerCase()}('${expPath}', async (req, res) => {
-  try {
-    res.json({ status: 'success', endpoint: '${ep.path}', body: req.body });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
-});`;
-}).join('\n\n')}
-
-const PORT = process.env.PORT || 3000;
-app.listen(PORT, () => console.log(\`Server running on port \${PORT}\`));
-`;
-      }
-
-      const filename = `${proj?.slug || 'api'}-${input.runtime}-scaffold.txt`;
-      const { url } = await storagePut(`code/${filename}`, Buffer.from(codeContent), "text/plain");
-
-      await db.insert(generatedArtifacts).values({
-        projectId: input.projectId,
-        runtime: input.runtime,
-        fileKey: `code/${filename}`,
-        fileUrl: url,
-        format: "txt",
-      });
-
-      return { url, code: codeContent };
-    }),
-
-    listArtifacts: protectedProcedure.input(z.object({ projectId: z.number() })).query(async ({ input }) => {
-      const db = await getDb();
-      if (!db) return [];
-      return await db.select().from(generatedArtifacts).where(eq(generatedArtifacts.projectId, input.projectId)).orderBy(desc(generatedArtifacts.createdAt));
-    })
+  audit: router({
+    list: protectedProcedure
+      .input(z.object({ projectId: z.string().min(1) }))
+      .query(async ({ ctx, input }) => {
+        await requireOwnedProject(input.projectId, ctx.user.id);
+        return await db.listAuditLogs(input.projectId, 20);
+      }),
   }),
 
   ai: router({
-    copilot: protectedProcedure.input(z.object({ prompt: z.string(), projectId: z.number().optional() })).mutation(async ({ input }) => {
-      const response = await invokeLLM({
-        messages: [
-          { role: "system", content: "You are the AI Architect of APIForge. Provide precise, professional advice and code structures for API design, schema validation, middleware setup, or security remediation. Return Markdown response." },
-          { role: "user", content: input.prompt }
-        ]
-      });
-      return { response: response.choices[0]?.message.content || "No AI response generated." };
-    })
-  })
+    copilot: protectedProcedure
+      .input(
+        z.object({
+          prompt: z.string().min(1),
+          projectId: z.string().min(1).optional(),
+        })
+      )
+      .mutation(async ({ ctx, input }) => {
+        let projectContext = "";
+        let endpoints: Awaited<ReturnType<typeof db.listEndpoints>> = [];
+        let schemas: Awaited<ReturnType<typeof db.listSchemas>> = [];
+
+        if (input.projectId) {
+          const proj = await requireOwnedProject(input.projectId, ctx.user.id);
+          [endpoints, schemas] = await Promise.all([
+            db.listEndpoints(input.projectId),
+            db.listSchemas(input.projectId),
+          ]);
+          projectContext = `\nProject: ${proj.name} (v${proj.version}), ${endpoints.length} endpoints, ${schemas.length} schemas.`;
+        }
+
+        if (!ENV.forgeApiKey) {
+          const routeSummary =
+            endpoints.length > 0
+              ? endpoints
+                  .slice(0, 6)
+                  .map(e => `- \`${e.method} ${e.path}\` (${e.authentication})`)
+                  .join("\n")
+              : "- No endpoints defined yet";
+          return {
+            response: [
+              `### Architecture guidance${projectContext ? ` — ${projectContext.trim()}` : ""}`,
+              "",
+              `Prompt reviewed: **${input.prompt}**`,
+              "",
+              "Recommended contract structure:",
+              "- Authenticate write routes (`POST`, `PUT`, `PATCH`, `DELETE`) with bearer JWT or scoped API keys.",
+              "- Attach a dedicated request JSON schema with `required` fields and strict `additionalProperties: false`.",
+              "- Apply idempotency keys on payment/mutation routes and return explicit `201` / `400` / `409` status codes.",
+              "",
+              "Current routes in workspace:",
+              routeSummary,
+              "",
+              "_Configure `OPENAI_API_KEY` or `BUILT_IN_FORGE_API_KEY` on the server to enable live LLM generation._",
+            ].join("\n"),
+          };
+        }
+
+        const response = await invokeLLM({
+          messages: [
+            {
+              role: "system",
+              content: `You are the APIForge architecture assistant. Give concise, actionable API design, JSON schema, middleware, and security recommendations in Markdown.${projectContext}`,
+            },
+            { role: "user", content: input.prompt },
+          ],
+        });
+        return {
+          response:
+            response.choices[0]?.message.content ||
+            "No suggestion returned by the model.",
+        };
+      }),
+  }),
 });
 
 export type AppRouter = typeof appRouter;

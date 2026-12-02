@@ -1,92 +1,1002 @@
-import { eq } from "drizzle-orm";
-import { drizzle } from "drizzle-orm/mysql2";
-import { InsertUser, users } from "../drizzle/schema";
-import { ENV } from './_core/env';
+import crypto from "node:crypto";
+import { Collection, Db, MongoClient, ObjectId } from "mongodb";
+import type {
+  AuditLog,
+  Endpoint,
+  GeneratedArtifact,
+  InsertAuditLog,
+  InsertEndpoint,
+  InsertGeneratedArtifact,
+  InsertMiddlewareConfig,
+  InsertProject,
+  InsertProjectMember,
+  InsertSchemaEntity,
+  InsertSecurityScan,
+  InsertUser,
+  MiddlewareConfig,
+  Project,
+  ProjectMember,
+  PublicUser,
+  SchemaEntity,
+  SecurityScan,
+  User,
+} from "../shared/schema";
+import { ENV } from "./_core/env";
 
-let _db: ReturnType<typeof drizzle> | null = null;
+type MongoDoc<T extends { id: string }> = Omit<T, "id"> & { _id: ObjectId };
 
-// Lazily create the drizzle instance so local tooling can run without a DB.
-export async function getDb() {
-  if (!_db && process.env.DATABASE_URL) {
-    try {
-      _db = drizzle(process.env.DATABASE_URL);
-    } catch (error) {
-      console.warn("[Database] Failed to connect:", error);
-      _db = null;
-    }
-  }
-  return _db;
+const globalMongo = globalThis as typeof globalThis & {
+  __apiforgeMongoClientPromise?: Promise<MongoClient>;
+  __apiforgeMongoIndexed?: boolean;
+};
+
+const isTestEnv =
+  process.env.VITEST === "true" || process.env.NODE_ENV === "test";
+
+interface MemoryStore {
+  users: User[];
+  projects: Project[];
+  projectMembers: ProjectMember[];
+  endpoints: Endpoint[];
+  schemas: SchemaEntity[];
+  middlewareConfigs: MiddlewareConfig[];
+  securityScans: SecurityScan[];
+  generatedArtifacts: GeneratedArtifact[];
+  auditLogs: AuditLog[];
 }
 
-export async function upsertUser(user: InsertUser): Promise<void> {
+const memoryStore: MemoryStore = {
+  users: [],
+  projects: [],
+  projectMembers: [],
+  endpoints: [],
+  schemas: [],
+  middlewareConfigs: [],
+  securityScans: [],
+  generatedArtifacts: [],
+  auditLogs: [],
+};
+
+function newId(): string {
+  return new ObjectId().toHexString();
+}
+
+function toObjectId(id: string): ObjectId | null {
+  return ObjectId.isValid(id) ? new ObjectId(id) : null;
+}
+
+function mapMongoDoc<T extends { id: string }>(doc: MongoDoc<T>): T {
+  const { _id, ...rest } = doc;
+  return { ...rest, id: _id.toHexString() } as T;
+}
+
+export function toPublicUser(user: User): PublicUser {
+  const { passwordHash: _ignored, ...rest } = user;
+  return rest;
+}
+
+export function hashPassword(password: string): string {
+  const salt = crypto.randomBytes(16).toString("hex");
+  const hash = crypto.scryptSync(password, salt, 64).toString("hex");
+  return `scrypt$${salt}$${hash}`;
+}
+
+export function verifyPassword(password: string, stored: string): boolean {
+  const parts = stored.split("$");
+  if (parts.length !== 3 || parts[0] !== "scrypt") return false;
+  const [, salt, expectedHex] = parts;
+  const expected = Buffer.from(expectedHex, "hex");
+  const actual = crypto.scryptSync(password, salt, 64);
+  if (expected.length !== actual.length) return false;
+  return crypto.timingSafeEqual(expected, actual);
+}
+
+export function isMongoConfigured(): boolean {
+  return Boolean(ENV.mongoUri);
+}
+
+function useMemoryStore(): boolean {
+  return isTestEnv && !ENV.mongoUri;
+}
+
+export function resetMemoryStoreForTests(): void {
+  memoryStore.users = [];
+  memoryStore.projects = [];
+  memoryStore.projectMembers = [];
+  memoryStore.endpoints = [];
+  memoryStore.schemas = [];
+  memoryStore.middlewareConfigs = [];
+  memoryStore.securityScans = [];
+  memoryStore.generatedArtifacts = [];
+  memoryStore.auditLogs = [];
+}
+
+async function ensureIndexes(db: Db): Promise<void> {
+  if (globalMongo.__apiforgeMongoIndexed) return;
+  await Promise.all([
+    db.collection("users").createIndex({ openId: 1 }, { unique: true }),
+    db
+      .collection("users")
+      .createIndex({ email: 1 }, { unique: true, sparse: true }),
+    db
+      .collection("projects")
+      .createIndex({ userId: 1, updatedAt: -1 }),
+    db.collection("project_members").createIndex({ projectId: 1 }),
+    db.collection("endpoints").createIndex({ projectId: 1, path: 1 }),
+    db.collection("schemas").createIndex({ projectId: 1 }),
+    db.collection("middleware_configs").createIndex({ projectId: 1 }),
+    db
+      .collection("security_scans")
+      .createIndex({ projectId: 1, createdAt: -1 }),
+    db
+      .collection("generated_artifacts")
+      .createIndex({ projectId: 1, createdAt: -1 }),
+    db.collection("audit_logs").createIndex({ projectId: 1, createdAt: -1 }),
+  ]);
+  globalMongo.__apiforgeMongoIndexed = true;
+}
+
+export async function getMongoDb(): Promise<Db | null> {
+  if (!ENV.mongoUri) return null;
+
+  try {
+    if (!globalMongo.__apiforgeMongoClientPromise) {
+      const client = new MongoClient(ENV.mongoUri, {
+        maxPoolSize: 10,
+        serverSelectionTimeoutMS: 5000,
+      });
+      globalMongo.__apiforgeMongoClientPromise = client.connect();
+    }
+    const client = await globalMongo.__apiforgeMongoClientPromise;
+    const db = client.db(ENV.mongoDbName);
+    await ensureIndexes(db);
+    return db;
+  } catch (error) {
+    console.warn("[MongoDB] Connection failed:", error);
+    globalMongo.__apiforgeMongoClientPromise = undefined;
+    return null;
+  }
+}
+
+async function requireMongoDb(): Promise<Db> {
+  const db = await getMongoDb();
+  if (!db) {
+    throw new Error(
+      "MongoDB is not connected. Set MONGODB_URI in your environment."
+    );
+  }
+  return db;
+}
+
+function col<T extends { id: string }>(
+  db: Db,
+  name: string
+): Collection<MongoDoc<T>> {
+  return db.collection<MongoDoc<T>>(name);
+}
+
+export async function getDbStatus(): Promise<{
+  provider: "mongodb";
+  configured: boolean;
+  connected: boolean;
+}> {
+  if (useMemoryStore()) {
+    return { provider: "mongodb", configured: true, connected: true };
+  }
+  const configured = isMongoConfigured();
+  if (!configured) {
+    return { provider: "mongodb", configured: false, connected: false };
+  }
+  const db = await getMongoDb();
+  return { provider: "mongodb", configured: true, connected: Boolean(db) };
+}
+
+/* -------------------------------------------------------------------------- */
+/* Users                                                                      */
+/* -------------------------------------------------------------------------- */
+
+export async function upsertUser(user: InsertUser): Promise<User | null> {
   if (!user.openId) {
     throw new Error("User openId is required for upsert");
   }
 
-  const db = await getDb();
+  const now = new Date();
+  const role =
+    user.role ?? (user.openId === ENV.ownerOpenId ? "admin" : "user");
+
+  if (useMemoryStore()) {
+    const idx = memoryStore.users.findIndex(u => u.openId === user.openId);
+    if (idx >= 0) {
+      const updated: User = {
+        ...memoryStore.users[idx],
+        ...(user.name !== undefined ? { name: user.name } : {}),
+        ...(user.email !== undefined ? { email: user.email } : {}),
+        ...(user.passwordHash !== undefined
+          ? { passwordHash: user.passwordHash }
+          : {}),
+        ...(user.loginMethod !== undefined
+          ? { loginMethod: user.loginMethod }
+          : {}),
+        ...(user.role !== undefined ? { role: user.role } : {}),
+        lastSignedIn: user.lastSignedIn ?? now,
+        updatedAt: now,
+      };
+      memoryStore.users[idx] = updated;
+      return updated;
+    }
+    const created: User = {
+      id: newId(),
+      openId: user.openId,
+      name: user.name ?? null,
+      email: user.email ?? null,
+      passwordHash: user.passwordHash ?? null,
+      loginMethod: user.loginMethod ?? null,
+      role,
+      createdAt: now,
+      updatedAt: now,
+      lastSignedIn: user.lastSignedIn ?? now,
+    };
+    memoryStore.users.push(created);
+    return created;
+  }
+
+  const db = await getMongoDb();
   if (!db) {
-    console.warn("[Database] Cannot upsert user: database not available");
+    console.warn("[MongoDB] Cannot upsert user: database not available");
+    return null;
+  }
+
+  const setFields: Partial<MongoDoc<User>> = {
+    updatedAt: now,
+    lastSignedIn: user.lastSignedIn ?? now,
+  };
+  if (user.name !== undefined) setFields.name = user.name;
+  if (user.email !== undefined) setFields.email = user.email;
+  if (user.passwordHash !== undefined) {
+    setFields.passwordHash = user.passwordHash;
+  }
+  if (user.loginMethod !== undefined) setFields.loginMethod = user.loginMethod;
+  if (user.role !== undefined) setFields.role = user.role;
+
+  const doc = await col<User>(db, "users").findOneAndUpdate(
+    { openId: user.openId },
+    {
+      $set: setFields,
+      $setOnInsert: {
+        _id: new ObjectId(),
+        openId: user.openId,
+        role,
+        createdAt: now,
+      },
+    },
+    { upsert: true, returnDocument: "after" }
+  );
+
+  return doc ? mapMongoDoc(doc) : null;
+}
+
+export async function touchUserSignIn(
+  openId: string,
+  signedInAt: Date
+): Promise<void> {
+  if (useMemoryStore()) {
+    const user = memoryStore.users.find(u => u.openId === openId);
+    if (user) {
+      user.lastSignedIn = signedInAt;
+      user.updatedAt = signedInAt;
+    }
     return;
   }
 
-  try {
-    const values: InsertUser = {
-      openId: user.openId,
-    };
-    const updateSet: Record<string, unknown> = {};
-
-    const textFields = ["name", "email", "loginMethod"] as const;
-    type TextField = (typeof textFields)[number];
-
-    const assignNullable = (field: TextField) => {
-      const value = user[field];
-      if (value === undefined) return;
-      const normalized = value ?? null;
-      values[field] = normalized;
-      updateSet[field] = normalized;
-    };
-
-    textFields.forEach(assignNullable);
-
-    if (user.lastSignedIn !== undefined) {
-      values.lastSignedIn = user.lastSignedIn;
-      updateSet.lastSignedIn = user.lastSignedIn;
-    }
-    if (user.role !== undefined) {
-      values.role = user.role;
-      updateSet.role = user.role;
-    } else if (user.openId === ENV.ownerOpenId) {
-      values.role = 'admin';
-      updateSet.role = 'admin';
-    }
-
-    if (!values.lastSignedIn) {
-      values.lastSignedIn = new Date();
-    }
-
-    if (Object.keys(updateSet).length === 0) {
-      updateSet.lastSignedIn = new Date();
-    }
-
-    await db.insert(users).values(values).onDuplicateKeyUpdate({
-      set: updateSet,
-    });
-  } catch (error) {
-    console.error("[Database] Failed to upsert user:", error);
-    throw error;
-  }
+  const db = await getMongoDb();
+  if (!db) return;
+  await col<User>(db, "users").updateOne(
+    { openId },
+    { $set: { lastSignedIn: signedInAt, updatedAt: signedInAt } }
+  );
 }
 
-export async function getUserByOpenId(openId: string) {
-  const db = await getDb();
-  if (!db) {
-    console.warn("[Database] Cannot get user: database not available");
-    return undefined;
+export async function getUserByOpenId(
+  openId: string
+): Promise<User | undefined> {
+  if (useMemoryStore()) {
+    return memoryStore.users.find(u => u.openId === openId);
   }
-
-  const result = await db.select().from(users).where(eq(users.openId, openId)).limit(1);
-
-  return result.length > 0 ? result[0] : undefined;
+  const db = await getMongoDb();
+  if (!db) return undefined;
+  const doc = await col<User>(db, "users").findOne({ openId });
+  return doc ? mapMongoDoc(doc) : undefined;
 }
 
-// TODO: add feature queries here as your schema grows.
+export async function getUserByEmail(email: string): Promise<User | undefined> {
+  const normalized = email.trim().toLowerCase();
+  if (useMemoryStore()) {
+    return memoryStore.users.find(
+      u => u.email?.toLowerCase() === normalized
+    );
+  }
+  const db = await getMongoDb();
+  if (!db) return undefined;
+  const doc = await col<User>(db, "users").findOne({ email: normalized });
+  return doc ? mapMongoDoc(doc) : undefined;
+}
+
+export async function registerLocalUser(input: {
+  name: string;
+  email: string;
+  password: string;
+}): Promise<User> {
+  const email = input.email.trim().toLowerCase();
+  const existing = await getUserByEmail(email);
+  if (existing) {
+    throw new Error("An account with this email already exists");
+  }
+
+  const now = new Date();
+  const openId = `local_${crypto.randomUUID()}`;
+  const passwordHash = hashPassword(input.password);
+
+  if (useMemoryStore()) {
+    const created: User = {
+      id: newId(),
+      openId,
+      name: input.name.trim(),
+      email,
+      passwordHash,
+      loginMethod: "password",
+      role: "user",
+      createdAt: now,
+      updatedAt: now,
+      lastSignedIn: now,
+    };
+    memoryStore.users.push(created);
+    return created;
+  }
+
+  const db = await requireMongoDb();
+  const _id = new ObjectId();
+  const doc: MongoDoc<User> = {
+    _id,
+    openId,
+    name: input.name.trim(),
+    email,
+    passwordHash,
+    loginMethod: "password",
+    role: "user",
+    createdAt: now,
+    updatedAt: now,
+    lastSignedIn: now,
+  };
+  await col<User>(db, "users").insertOne(doc);
+  return mapMongoDoc(doc);
+}
+
+/* -------------------------------------------------------------------------- */
+/* Projects                                                                   */
+/* -------------------------------------------------------------------------- */
+
+export async function listProjectsByUser(userId: string): Promise<Project[]> {
+  if (useMemoryStore()) {
+    return memoryStore.projects
+      .filter(p => p.userId === userId)
+      .sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime());
+  }
+  const db = await getMongoDb();
+  if (!db) return [];
+  const docs = await col<Project>(db, "projects")
+    .find({ userId })
+    .sort({ updatedAt: -1 })
+    .toArray();
+  return docs.map(mapMongoDoc);
+}
+
+export async function getProjectById(
+  id: string,
+  userId?: string
+): Promise<Project | null> {
+  if (useMemoryStore()) {
+    return (
+      memoryStore.projects.find(
+        p => p.id === id && (!userId || p.userId === userId)
+      ) ?? null
+    );
+  }
+  const oid = toObjectId(id);
+  if (!oid) return null;
+  const db = await requireMongoDb();
+  const filter: Record<string, unknown> = { _id: oid };
+  if (userId) filter.userId = userId;
+  const doc = await col<Project>(db, "projects").findOne(filter);
+  return doc ? mapMongoDoc(doc) : null;
+}
+
+export async function createProject(input: InsertProject): Promise<Project> {
+  const now = new Date();
+  const projectData = {
+    userId: input.userId,
+    name: input.name,
+    slug: input.slug,
+    description: input.description ?? "",
+    version: input.version ?? "1.0.0",
+    baseUrl: input.baseUrl ?? "https://api.example.com",
+    tags: input.tags ?? ["Core", "REST"],
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  let created: Project;
+  if (useMemoryStore()) {
+    created = { id: newId(), ...projectData };
+    memoryStore.projects.push(created);
+  } else {
+    const db = await requireMongoDb();
+    const _id = new ObjectId();
+    const doc: MongoDoc<Project> = { _id, ...projectData };
+    await col<Project>(db, "projects").insertOne(doc);
+    created = mapMongoDoc(doc);
+  }
+
+  await saveMiddleware({
+    projectId: created.id,
+    name: "JWT Authentication",
+    type: "auth",
+    enabled: 1,
+    config: { header: "Authorization", scheme: "Bearer" },
+  });
+  await saveMiddleware({
+    projectId: created.id,
+    name: "Global Rate Limiter",
+    type: "rate_limit",
+    enabled: 1,
+    config: { limit: 100, window: "60s" },
+  });
+
+  return created;
+}
+
+export async function updateProject(
+  id: string,
+  userId: string,
+  patch: Partial<Pick<Project, "name" | "description" | "version" | "baseUrl" | "tags">>
+): Promise<boolean> {
+  const now = new Date();
+  if (useMemoryStore()) {
+    const idx = memoryStore.projects.findIndex(
+      p => p.id === id && p.userId === userId
+    );
+    if (idx < 0) return false;
+    memoryStore.projects[idx] = {
+      ...memoryStore.projects[idx],
+      ...patch,
+      updatedAt: now,
+    };
+    return true;
+  }
+  const oid = toObjectId(id);
+  if (!oid) return false;
+  const db = await requireMongoDb();
+  const res = await col<Project>(db, "projects").updateOne(
+    { _id: oid, userId },
+    { $set: { ...patch, updatedAt: now } }
+  );
+  return res.matchedCount > 0;
+}
+
+export async function deleteProject(
+  id: string,
+  userId: string
+): Promise<boolean> {
+  if (useMemoryStore()) {
+    const before = memoryStore.projects.length;
+    memoryStore.projects = memoryStore.projects.filter(
+      p => !(p.id === id && p.userId === userId)
+    );
+    if (memoryStore.projects.length === before) return false;
+    memoryStore.endpoints = memoryStore.endpoints.filter(e => e.projectId !== id);
+    memoryStore.schemas = memoryStore.schemas.filter(s => s.projectId !== id);
+    memoryStore.middlewareConfigs = memoryStore.middlewareConfigs.filter(
+      m => m.projectId !== id
+    );
+    memoryStore.securityScans = memoryStore.securityScans.filter(
+      s => s.projectId !== id
+    );
+    memoryStore.generatedArtifacts = memoryStore.generatedArtifacts.filter(
+      a => a.projectId !== id
+    );
+    memoryStore.projectMembers = memoryStore.projectMembers.filter(
+      m => m.projectId !== id
+    );
+    return true;
+  }
+  const oid = toObjectId(id);
+  if (!oid) return false;
+  const db = await requireMongoDb();
+  const res = await col<Project>(db, "projects").deleteOne({
+    _id: oid,
+    userId,
+  });
+  if (res.deletedCount === 0) return false;
+
+  await Promise.all([
+    db.collection("endpoints").deleteMany({ projectId: id }),
+    db.collection("schemas").deleteMany({ projectId: id }),
+    db.collection("middleware_configs").deleteMany({ projectId: id }),
+    db.collection("security_scans").deleteMany({ projectId: id }),
+    db.collection("generated_artifacts").deleteMany({ projectId: id }),
+    db.collection("project_members").deleteMany({ projectId: id }),
+  ]);
+  return true;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Team Members                                                               */
+/* -------------------------------------------------------------------------- */
+
+export async function listProjectMembers(
+  projectId: string
+): Promise<ProjectMember[]> {
+  if (useMemoryStore()) {
+    return memoryStore.projectMembers.filter(m => m.projectId === projectId);
+  }
+  const db = await getMongoDb();
+  if (!db) return [];
+  const docs = await col<ProjectMember>(db, "project_members")
+    .find({ projectId })
+    .sort({ createdAt: -1 })
+    .toArray();
+  return docs.map(mapMongoDoc);
+}
+
+export async function addProjectMember(
+  input: InsertProjectMember
+): Promise<ProjectMember> {
+  const now = new Date();
+  if (useMemoryStore()) {
+    const member: ProjectMember = { id: newId(), ...input, createdAt: now };
+    memoryStore.projectMembers.push(member);
+    return member;
+  }
+  const db = await requireMongoDb();
+  const _id = new ObjectId();
+  const doc: MongoDoc<ProjectMember> = { _id, ...input, createdAt: now };
+  await col<ProjectMember>(db, "project_members").insertOne(doc);
+  return mapMongoDoc(doc);
+}
+
+export async function removeProjectMember(
+  id: string,
+  projectId?: string
+): Promise<boolean> {
+  if (useMemoryStore()) {
+    const before = memoryStore.projectMembers.length;
+    memoryStore.projectMembers = memoryStore.projectMembers.filter(
+      m => !(m.id === id && (!projectId || m.projectId === projectId))
+    );
+    return memoryStore.projectMembers.length < before;
+  }
+  const oid = toObjectId(id);
+  if (!oid) return false;
+  const db = await requireMongoDb();
+  const filter: Record<string, unknown> = { _id: oid };
+  if (projectId) filter.projectId = projectId;
+  const res = await col<ProjectMember>(db, "project_members").deleteOne(filter);
+  return res.deletedCount > 0;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Endpoints                                                                  */
+/* -------------------------------------------------------------------------- */
+
+export async function listEndpoints(projectId: string): Promise<Endpoint[]> {
+  if (useMemoryStore()) {
+    return memoryStore.endpoints
+      .filter(e => e.projectId === projectId)
+      .sort((a, b) => a.path.localeCompare(b.path));
+  }
+  const db = await getMongoDb();
+  if (!db) return [];
+  const docs = await col<Endpoint>(db, "endpoints")
+    .find({ projectId })
+    .sort({ path: 1 })
+    .toArray();
+  return docs.map(mapMongoDoc);
+}
+
+export async function saveEndpoint(
+  input: InsertEndpoint & { id?: string }
+): Promise<Endpoint> {
+  const now = new Date();
+  const payload = {
+    projectId: input.projectId,
+    method: input.method,
+    path: input.path,
+    summary: input.summary ?? "",
+    description: input.description ?? "",
+    parameters: input.parameters ?? [],
+    requestBodySchemaId: input.requestBodySchemaId ?? null,
+    responseSchemaId: input.responseSchemaId ?? null,
+    responseStatusCode: input.responseStatusCode ?? 200,
+    authentication: input.authentication ?? "jwt",
+    middleware: input.middleware ?? ["validation", "rate_limit", "logging"],
+    rateLimit: input.rateLimit ?? "100/min",
+  };
+
+  if (useMemoryStore()) {
+    if (input.id) {
+      const idx = memoryStore.endpoints.findIndex(e => e.id === input.id);
+      if (idx >= 0) {
+        const updated = { ...memoryStore.endpoints[idx], ...payload, updatedAt: now };
+        memoryStore.endpoints[idx] = updated;
+        return updated;
+      }
+    }
+    const created: Endpoint = {
+      id: newId(),
+      ...payload,
+      createdAt: now,
+      updatedAt: now,
+    };
+    memoryStore.endpoints.push(created);
+    return created;
+  }
+
+  const db = await requireMongoDb();
+  if (input.id) {
+    const oid = toObjectId(input.id);
+    if (oid) {
+      const updated = await col<Endpoint>(db, "endpoints").findOneAndUpdate(
+        { _id: oid, projectId: input.projectId },
+        { $set: { ...payload, updatedAt: now } },
+        { returnDocument: "after" }
+      );
+      if (updated) return mapMongoDoc(updated);
+    }
+  }
+
+  const _id = new ObjectId();
+  const doc: MongoDoc<Endpoint> = {
+    _id,
+    ...payload,
+    createdAt: now,
+    updatedAt: now,
+  };
+  await col<Endpoint>(db, "endpoints").insertOne(doc);
+  return mapMongoDoc(doc);
+}
+
+export async function deleteEndpoint(id: string): Promise<boolean> {
+  if (useMemoryStore()) {
+    const before = memoryStore.endpoints.length;
+    memoryStore.endpoints = memoryStore.endpoints.filter(e => e.id !== id);
+    return memoryStore.endpoints.length < before;
+  }
+  const oid = toObjectId(id);
+  if (!oid) return false;
+  const db = await requireMongoDb();
+  const res = await col<Endpoint>(db, "endpoints").deleteOne({ _id: oid });
+  return res.deletedCount > 0;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Schemas                                                                    */
+/* -------------------------------------------------------------------------- */
+
+export async function listSchemas(projectId: string): Promise<SchemaEntity[]> {
+  if (useMemoryStore()) {
+    return memoryStore.schemas.filter(s => s.projectId === projectId);
+  }
+  const db = await getMongoDb();
+  if (!db) return [];
+  const docs = await col<SchemaEntity>(db, "schemas")
+    .find({ projectId })
+    .sort({ createdAt: -1 })
+    .toArray();
+  return docs.map(mapMongoDoc);
+}
+
+export async function saveSchema(
+  input: InsertSchemaEntity & { id?: string }
+): Promise<SchemaEntity> {
+  const now = new Date();
+  const payload = {
+    projectId: input.projectId,
+    name: input.name,
+    description: input.description ?? "",
+    definition: input.definition ?? { type: "object", properties: {} },
+  };
+
+  if (useMemoryStore()) {
+    if (input.id) {
+      const idx = memoryStore.schemas.findIndex(s => s.id === input.id);
+      if (idx >= 0) {
+        const updated = { ...memoryStore.schemas[idx], ...payload, updatedAt: now };
+        memoryStore.schemas[idx] = updated;
+        return updated;
+      }
+    }
+    const created: SchemaEntity = {
+      id: newId(),
+      ...payload,
+      createdAt: now,
+      updatedAt: now,
+    };
+    memoryStore.schemas.push(created);
+    return created;
+  }
+
+  const db = await requireMongoDb();
+  if (input.id) {
+    const oid = toObjectId(input.id);
+    if (oid) {
+      const updated = await col<SchemaEntity>(db, "schemas").findOneAndUpdate(
+        { _id: oid, projectId: input.projectId },
+        { $set: { ...payload, updatedAt: now } },
+        { returnDocument: "after" }
+      );
+      if (updated) return mapMongoDoc(updated);
+    }
+  }
+
+  const _id = new ObjectId();
+  const doc: MongoDoc<SchemaEntity> = {
+    _id,
+    ...payload,
+    createdAt: now,
+    updatedAt: now,
+  };
+  await col<SchemaEntity>(db, "schemas").insertOne(doc);
+  return mapMongoDoc(doc);
+}
+
+export async function deleteSchema(id: string): Promise<boolean> {
+  if (useMemoryStore()) {
+    const before = memoryStore.schemas.length;
+    memoryStore.schemas = memoryStore.schemas.filter(s => s.id !== id);
+    return memoryStore.schemas.length < before;
+  }
+  const oid = toObjectId(id);
+  if (!oid) return false;
+  const db = await requireMongoDb();
+  const res = await col<SchemaEntity>(db, "schemas").deleteOne({ _id: oid });
+  return res.deletedCount > 0;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Middleware                                                                 */
+/* -------------------------------------------------------------------------- */
+
+export async function listMiddleware(
+  projectId: string
+): Promise<MiddlewareConfig[]> {
+  if (useMemoryStore()) {
+    return memoryStore.middlewareConfigs.filter(m => m.projectId === projectId);
+  }
+  const db = await getMongoDb();
+  if (!db) return [];
+  const docs = await col<MiddlewareConfig>(db, "middleware_configs")
+    .find({ projectId })
+    .toArray();
+  return docs.map(mapMongoDoc);
+}
+
+export async function saveMiddleware(
+  input: InsertMiddlewareConfig & { id?: string }
+): Promise<MiddlewareConfig> {
+  const now = new Date();
+  const payload = {
+    projectId: input.projectId,
+    name: input.name,
+    type: input.type,
+    enabled: input.enabled ?? 1,
+    config: input.config ?? {},
+  };
+
+  if (useMemoryStore()) {
+    if (input.id) {
+      const idx = memoryStore.middlewareConfigs.findIndex(
+        m => m.id === input.id
+      );
+      if (idx >= 0) {
+        const updated = {
+          ...memoryStore.middlewareConfigs[idx],
+          ...payload,
+          updatedAt: now,
+        };
+        memoryStore.middlewareConfigs[idx] = updated;
+        return updated;
+      }
+    }
+    const created: MiddlewareConfig = {
+      id: newId(),
+      ...payload,
+      createdAt: now,
+      updatedAt: now,
+    };
+    memoryStore.middlewareConfigs.push(created);
+    return created;
+  }
+
+  const db = await requireMongoDb();
+  if (input.id) {
+    const oid = toObjectId(input.id);
+    if (oid) {
+      const updated = await col<MiddlewareConfig>(
+        db,
+        "middleware_configs"
+      ).findOneAndUpdate(
+        { _id: oid, projectId: input.projectId },
+        { $set: { ...payload, updatedAt: now } },
+        { returnDocument: "after" }
+      );
+      if (updated) return mapMongoDoc(updated);
+    }
+  }
+
+  const _id = new ObjectId();
+  const doc: MongoDoc<MiddlewareConfig> = {
+    _id,
+    ...payload,
+    createdAt: now,
+    updatedAt: now,
+  };
+  await col<MiddlewareConfig>(db, "middleware_configs").insertOne(doc);
+  return mapMongoDoc(doc);
+}
+
+export async function deleteMiddleware(id: string): Promise<boolean> {
+  if (useMemoryStore()) {
+    const before = memoryStore.middlewareConfigs.length;
+    memoryStore.middlewareConfigs = memoryStore.middlewareConfigs.filter(
+      m => m.id !== id
+    );
+    return memoryStore.middlewareConfigs.length < before;
+  }
+  const oid = toObjectId(id);
+  if (!oid) return false;
+  const db = await requireMongoDb();
+  const res = await col<MiddlewareConfig>(db, "middleware_configs").deleteOne({
+    _id: oid,
+  });
+  return res.deletedCount > 0;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Security Scans & Artifacts & Audit Logs                                    */
+/* -------------------------------------------------------------------------- */
+
+export async function createSecurityScan(
+  input: InsertSecurityScan
+): Promise<SecurityScan> {
+  const now = new Date();
+  if (useMemoryStore()) {
+    const scan: SecurityScan = { id: newId(), ...input, createdAt: now };
+    memoryStore.securityScans.push(scan);
+    return scan;
+  }
+  const db = await requireMongoDb();
+  const _id = new ObjectId();
+  const doc: MongoDoc<SecurityScan> = { _id, ...input, createdAt: now };
+  await col<SecurityScan>(db, "security_scans").insertOne(doc);
+  return mapMongoDoc(doc);
+}
+
+export async function getLatestSecurityScan(
+  projectId: string
+): Promise<SecurityScan | null> {
+  if (useMemoryStore()) {
+    const scans = memoryStore.securityScans
+      .filter(s => s.projectId === projectId)
+      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+    return scans[0] ?? null;
+  }
+  const db = await getMongoDb();
+  if (!db) return null;
+  const doc = await col<SecurityScan>(db, "security_scans")
+    .find({ projectId })
+    .sort({ createdAt: -1 })
+    .limit(1)
+    .next();
+  return doc ? mapMongoDoc(doc) : null;
+}
+
+export async function createGeneratedArtifact(
+  input: InsertGeneratedArtifact
+): Promise<GeneratedArtifact> {
+  const now = new Date();
+  const id = newId();
+  const fileUrl = input.fileUrl || `/api/artifacts/${id}`;
+  if (useMemoryStore()) {
+    const artifact: GeneratedArtifact = {
+      id,
+      ...input,
+      fileUrl,
+      createdAt: now,
+    };
+    memoryStore.generatedArtifacts.push(artifact);
+    return artifact;
+  }
+  const db = await requireMongoDb();
+  const _id = new ObjectId(id);
+  const doc: MongoDoc<GeneratedArtifact> = {
+    _id,
+    ...input,
+    fileUrl,
+    createdAt: now,
+  };
+  await col<GeneratedArtifact>(db, "generated_artifacts").insertOne(doc);
+  return mapMongoDoc(doc);
+}
+
+export async function getGeneratedArtifactById(
+  id: string
+): Promise<GeneratedArtifact | null> {
+  if (useMemoryStore()) {
+    return memoryStore.generatedArtifacts.find(a => a.id === id) ?? null;
+  }
+  const oid = toObjectId(id);
+  if (!oid) return null;
+  const db = await getMongoDb();
+  if (!db) return null;
+  const doc = await col<GeneratedArtifact>(db, "generated_artifacts").findOne({
+    _id: oid,
+  });
+  return doc ? mapMongoDoc(doc) : null;
+}
+
+export async function listGeneratedArtifacts(
+  projectId: string
+): Promise<GeneratedArtifact[]> {
+  if (useMemoryStore()) {
+    return memoryStore.generatedArtifacts
+      .filter(a => a.projectId === projectId)
+      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+  }
+  const db = await getMongoDb();
+  if (!db) return [];
+  const docs = await col<GeneratedArtifact>(db, "generated_artifacts")
+    .find({ projectId })
+    .sort({ createdAt: -1 })
+    .toArray();
+  return docs.map(mapMongoDoc);
+}
+
+export async function recordAuditLog(input: InsertAuditLog): Promise<void> {
+  const now = new Date();
+  const entry = {
+    projectId: input.projectId ?? null,
+    userId: input.userId ?? null,
+    action: input.action,
+    details: input.details ?? null,
+    createdAt: now,
+  };
+  if (useMemoryStore()) {
+    memoryStore.auditLogs.push({ id: newId(), ...entry });
+    return;
+  }
+  const db = await getMongoDb();
+  if (!db) return;
+  await col<AuditLog>(db, "audit_logs").insertOne({
+    _id: new ObjectId(),
+    ...entry,
+  });
+}
+
+export async function listAuditLogs(
+  projectId: string,
+  limit = 20
+): Promise<AuditLog[]> {
+  if (useMemoryStore()) {
+    return memoryStore.auditLogs
+      .filter(l => l.projectId === projectId)
+      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
+      .slice(0, limit);
+  }
+  const db = await getMongoDb();
+  if (!db) return [];
+  const docs = await col<AuditLog>(db, "audit_logs")
+    .find({ projectId })
+    .sort({ createdAt: -1 })
+    .limit(limit)
+    .toArray();
+  return docs.map(mapMongoDoc);
+}
