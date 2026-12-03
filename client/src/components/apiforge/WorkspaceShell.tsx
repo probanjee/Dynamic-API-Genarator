@@ -21,7 +21,6 @@ import { Input } from "@/components/ui/input";
 import {
   Braces,
   Code2,
-  Database,
   Layers,
   LayoutDashboard,
   Loader2,
@@ -925,22 +924,7 @@ export function WorkspaceShell({
       </div>
 
       {/* Sidebar Footer */}
-      <div className="space-y-3 border-t border-[#111827]/8 pt-4">
-        <div className="flex items-center justify-between rounded-lg border border-[#111827]/8 bg-white px-3 py-2 text-xs">
-          <span className="inline-flex items-center gap-2 text-[#4b5565]">
-            <Database className="h-3.5 w-3.5 text-[#6b7487]" strokeWidth={1.5} />
-            <span>{isDemo ? "Demo sandbox" : "MongoDB"}</span>
-          </span>
-          <span className="inline-flex items-center gap-1.5 font-mono text-xs text-[#111827]">
-            <span
-              className={`h-1.5 w-1.5 rounded-full ${
-                isDemo ? "bg-[#b45309]" : "bg-[#16a34a]"
-              }`}
-            />
-            {isDemo ? "Local" : "Live"}
-          </span>
-        </div>
-
+      <div className="border-t border-[#111827]/8 pt-4">
         <div className="flex items-center justify-between px-1">
           <div className="min-w-0">
             <p className="truncate text-xs font-medium text-[#111827]">
@@ -955,7 +939,7 @@ export function WorkspaceShell({
               variant="ghost"
               size="sm"
               onClick={onExitDemoToAuth}
-              title="Sign in with MongoDB account"
+              title="Sign in to save projects"
             >
               Sign in
             </Button>
@@ -1110,7 +1094,7 @@ export function WorkspaceShell({
             <DialogDescription>
               {isDemo
                 ? "Creates a sandbox project in your current browser session"
-                : "Initializes the project and default middleware in MongoDB"}
+                : "Initializes the project and default middleware policies"}
             </DialogDescription>
           </DialogHeader>
 

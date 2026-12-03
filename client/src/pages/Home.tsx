@@ -78,7 +78,7 @@ function Loading3DPage({ progress }: { progress: number }) {
                 transform: `rotateY(-90deg) translateZ(${half}px)`,
               }}
             >
-              MongoDB
+              FastAPI
             </div>
 
             <div

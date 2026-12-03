@@ -300,10 +300,6 @@ export function LandingPage({ onOpenAuth, onEnterDemo }: LandingPageProps) {
               </div>
 
               <div className="flex items-center gap-3">
-                <span className="hidden items-center gap-1.5 font-mono text-xs text-[#4b5565] sm:inline-flex">
-                  <span className="h-1.5 w-1.5 rounded-full bg-[#28c840]" />
-                  MongoDB synced
-                </span>
                 <Button size="sm" variant="outline" onClick={onEnterDemo}>
                   Launch full IDE
                 </Button>
@@ -570,7 +566,7 @@ export function LandingPage({ onOpenAuth, onEnterDemo }: LandingPageProps) {
             </h2>
             <p className="mt-3 text-base leading-7 text-[#4b5565]">
               Keep specifications, security rules, and generated server code
-              aligned in one MongoDB-backed workspace
+              aligned in one unified workspace
             </p>
 
             <div className="mt-8 divide-y divide-[#111827]/8 border-y border-[#111827]/8">
@@ -661,8 +657,7 @@ export function LandingPage({ onOpenAuth, onEnterDemo }: LandingPageProps) {
               Core workbench modules
             </h2>
             <p className="mt-2 text-base text-[#4b5565]">
-              Every module reads from the same project definition stored in
-              MongoDB
+              Every module reads from the same shared API project specification
             </p>
           </div>
 
@@ -685,8 +680,8 @@ export function LandingPage({ onOpenAuth, onEnterDemo }: LandingPageProps) {
               },
               {
                 icon: Database,
-                title: "MongoDB & exports",
-                desc: "Persist projects, scans, and generated OpenAPI, FastAPI, and Express files in MongoDB.",
+                title: "Cloud persistence & exports",
+                desc: "Persist projects, scans, and generated OpenAPI, FastAPI, and Express files.",
               },
             ].map(item => (
               <div key={item.title} className="p-6">

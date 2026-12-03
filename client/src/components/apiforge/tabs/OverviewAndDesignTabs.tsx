@@ -309,7 +309,7 @@ export function OverviewTab({
 
           <div className="rounded-xl border border-[#111827]/8 bg-white p-5">
             <h2 className="text-sm font-medium text-[#111827]">
-              MongoDB audit log
+              Audit log
             </h2>
             {data.auditLogs.length === 0 ? (
               <p className="mt-3 text-xs text-[#6b7487]">
