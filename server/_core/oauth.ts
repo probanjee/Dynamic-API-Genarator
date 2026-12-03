@@ -45,19 +45,36 @@ async function completeSocialLogin(
     providerId: string;
     name: string | null;
     email: string | null;
+    emailVerified?: boolean;
   }
 ) {
-  const openId = `${profile.provider}_${profile.providerId}`;
-  await db.upsertUser({
-    openId,
-    name: profile.name || profile.email || "Developer",
-    email: profile.email ? profile.email.toLowerCase() : null,
-    loginMethod: profile.provider,
+  const providerOpenId = `${profile.provider}_${profile.providerId}`;
+  const verifiedEmail =
+    profile.email && profile.emailVerified !== false
+      ? profile.email.trim().toLowerCase()
+      : null;
+
+  let existing = await db.getUserByOpenId(providerOpenId);
+  if (!existing && verifiedEmail) {
+    existing = await db.getUserByEmail(verifiedEmail);
+  }
+
+  const savedUser = await db.upsertUser({
+    openId: existing?.openId ?? providerOpenId,
+    name: profile.name || verifiedEmail || existing?.name || "Developer",
+    email: verifiedEmail ?? existing?.email ?? null,
+    loginMethod: existing?.loginMethod ?? profile.provider,
     lastSignedIn: new Date(),
   });
 
-  const sessionToken = await sdk.createSessionToken(openId, {
-    name: profile.name || profile.email || "Developer",
+  if (!savedUser) {
+    throw new Error(
+      "MongoDB failed to connect while finishing OAuth sign-in."
+    );
+  }
+
+  const sessionToken = await sdk.createSessionToken(savedUser.openId, {
+    name: savedUser.name || verifiedEmail || "Developer",
     expiresInMs: ONE_YEAR_MS,
   });
 
@@ -250,13 +267,15 @@ export function registerOAuthRoutes(app: Express) {
           sub?: string;
           name?: string;
           email?: string;
+          email_verified?: boolean;
         };
         if (!profile.sub) throw new Error("Missing Google subject ID");
         await completeSocialLogin(req, res, {
           provider: "google",
           providerId: profile.sub,
           name: profile.name ?? null,
-          email: profile.email ?? null,
+          email: profile.email && profile.email_verified !== false ? profile.email : null,
+          emailVerified: profile.email_verified !== false,
         });
         return;
       }
@@ -293,24 +312,28 @@ export function registerOAuthRoutes(app: Express) {
           login?: string;
           email?: string | null;
         };
-        let email = user.email ?? null;
-        if (!email) {
-          const emailsResp = await fetch("https://api.github.com/user/emails", {
-            headers,
-          });
+        let verifiedEmail: string | null = null;
+        const emailsResp = await fetch("https://api.github.com/user/emails", {
+          headers,
+        });
+        if (emailsResp.ok) {
           const emails = (await emailsResp.json()) as Array<{
             email: string;
             primary: boolean;
+            verified: boolean;
           }>;
-          email =
-            emails.find(e => e.primary)?.email ?? emails[0]?.email ?? null;
+          verifiedEmail =
+            emails.find(e => e.primary && e.verified)?.email ??
+            emails.find(e => e.verified)?.email ??
+            null;
         }
         if (!user.id) throw new Error("Missing GitHub user ID");
         await completeSocialLogin(req, res, {
           provider: "github",
           providerId: String(user.id),
           name: user.name ?? user.login ?? null,
-          email,
+          email: verifiedEmail,
+          emailVerified: Boolean(verifiedEmail),
         });
         return;
       }

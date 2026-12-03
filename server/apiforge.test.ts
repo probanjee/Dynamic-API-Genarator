@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { appRouter } from "./routers";
-import { resetMemoryStoreForTests } from "./db";
+import { resetMemoryStoreForTests, upsertUser } from "./db";
 import type { TrpcContext } from "./_core/context";
 
 type AuthenticatedUser = NonNullable<TrpcContext["user"]>;
@@ -164,5 +164,26 @@ describe("APIForge MongoDB Backend Tests", () => {
     const scanRes = await caller.security.scan({ projectId: createRes.id });
     expect(scanRes.score).toBeLessThan(100);
     expect(scanRes.findings.some(f => f.severity === "HIGH")).toBe(true);
+  });
+
+  it("links OAuth logins that share the same verified email without duplicate user errors", async () => {
+    const first = await upsertUser({
+      openId: "google_123",
+      name: "Dev User",
+      email: "Prosun@Example.com",
+      loginMethod: "google",
+    });
+    expect(first?.email).toBe("prosun@example.com");
+
+    const second = await upsertUser({
+      openId: "github_456",
+      name: "Dev User GitHub",
+      email: "prosun@example.com",
+      loginMethod: "github",
+    });
+
+    expect(second?.id).toBe(first?.id);
+    expect(second?.openId).toBe("google_123");
+    expect(second?.email).toBe("prosun@example.com");
   });
 });

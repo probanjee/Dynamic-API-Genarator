@@ -139,16 +139,23 @@ async function upsertUser(user) {
     throw new Error("User openId is required for upsert");
   }
   const now = /* @__PURE__ */ new Date();
+  const normalizedEmail = typeof user.email === "string" && user.email.trim() ? user.email.trim().toLowerCase() : user.email === null ? null : void 0;
   const role = user.role ?? (user.openId === ENV.ownerOpenId ? "admin" : "user");
   if (useMemoryStore()) {
-    const idx = memoryStore.users.findIndex((u) => u.openId === user.openId);
+    let idx = memoryStore.users.findIndex((u) => u.openId === user.openId);
+    if (idx < 0 && normalizedEmail) {
+      idx = memoryStore.users.findIndex(
+        (u) => u.email?.toLowerCase() === normalizedEmail
+      );
+    }
     if (idx >= 0) {
+      const current = memoryStore.users[idx];
       const updated = {
-        ...memoryStore.users[idx],
+        ...current,
         ...user.name !== void 0 ? { name: user.name } : {},
-        ...user.email !== void 0 ? { email: user.email } : {},
+        ...normalizedEmail !== void 0 ? { email: normalizedEmail } : {},
         ...user.passwordHash !== void 0 ? { passwordHash: user.passwordHash } : {},
-        ...user.loginMethod !== void 0 ? { loginMethod: user.loginMethod } : {},
+        ...user.loginMethod !== void 0 && !current.passwordHash ? { loginMethod: user.loginMethod } : {},
         ...user.role !== void 0 ? { role: user.role } : {},
         lastSignedIn: user.lastSignedIn ?? now,
         updatedAt: now
@@ -160,7 +167,7 @@ async function upsertUser(user) {
       id: newId(),
       openId: user.openId,
       name: user.name ?? null,
-      email: user.email ?? null,
+      email: normalizedEmail ?? null,
       passwordHash: user.passwordHash ?? null,
       loginMethod: user.loginMethod ?? null,
       role,
@@ -176,18 +183,32 @@ async function upsertUser(user) {
     console.warn("[MongoDB] Cannot upsert user: database not available");
     return null;
   }
+  const usersCol = col(db, "users");
+  const existingByOpenId = await usersCol.findOne({ openId: user.openId });
+  const existingByEmail = !existingByOpenId && normalizedEmail ? await usersCol.findOne({ email: normalizedEmail }) : null;
+  const targetUser = existingByOpenId ?? existingByEmail;
   const setFields = {
     updatedAt: now,
     lastSignedIn: user.lastSignedIn ?? now
   };
   if (user.name !== void 0) setFields.name = user.name;
-  if (user.email !== void 0) setFields.email = user.email;
+  if (normalizedEmail !== void 0) setFields.email = normalizedEmail;
   if (user.passwordHash !== void 0) {
     setFields.passwordHash = user.passwordHash;
   }
-  if (user.loginMethod !== void 0) setFields.loginMethod = user.loginMethod;
+  if (user.loginMethod !== void 0 && !targetUser?.passwordHash) {
+    setFields.loginMethod = user.loginMethod;
+  }
   if (user.role !== void 0) setFields.role = user.role;
-  const doc = await col(db, "users").findOneAndUpdate(
+  if (targetUser) {
+    const doc2 = await usersCol.findOneAndUpdate(
+      { _id: targetUser._id },
+      { $set: setFields },
+      { returnDocument: "after" }
+    );
+    return doc2 ? mapMongoDoc(doc2) : mapMongoDoc(targetUser);
+  }
+  const doc = await usersCol.findOneAndUpdate(
     { openId: user.openId },
     {
       $set: setFields,
@@ -1636,16 +1657,26 @@ function getConfiguredOAuthProviders() {
   };
 }
 async function completeSocialLogin(req, res, profile) {
-  const openId = `${profile.provider}_${profile.providerId}`;
-  await upsertUser({
-    openId,
-    name: profile.name || profile.email || "Developer",
-    email: profile.email ? profile.email.toLowerCase() : null,
-    loginMethod: profile.provider,
+  const providerOpenId = `${profile.provider}_${profile.providerId}`;
+  const verifiedEmail = profile.email && profile.emailVerified !== false ? profile.email.trim().toLowerCase() : null;
+  let existing = await getUserByOpenId(providerOpenId);
+  if (!existing && verifiedEmail) {
+    existing = await getUserByEmail(verifiedEmail);
+  }
+  const savedUser = await upsertUser({
+    openId: existing?.openId ?? providerOpenId,
+    name: profile.name || verifiedEmail || existing?.name || "Developer",
+    email: verifiedEmail ?? existing?.email ?? null,
+    loginMethod: existing?.loginMethod ?? profile.provider,
     lastSignedIn: /* @__PURE__ */ new Date()
   });
-  const sessionToken = await sdk.createSessionToken(openId, {
-    name: profile.name || profile.email || "Developer",
+  if (!savedUser) {
+    throw new Error(
+      "MongoDB failed to connect while finishing OAuth sign-in."
+    );
+  }
+  const sessionToken = await sdk.createSessionToken(savedUser.openId, {
+    name: savedUser.name || verifiedEmail || "Developer",
     expiresInMs: ONE_YEAR_MS
   });
   const cookieOptions = getSessionCookieOptions(req);
@@ -1803,7 +1834,8 @@ function registerOAuthRoutes(app2) {
           provider: "google",
           providerId: profile.sub,
           name: profile.name ?? null,
-          email: profile.email ?? null
+          email: profile.email && profile.email_verified !== false ? profile.email : null,
+          emailVerified: profile.email_verified !== false
         });
         return;
       }
@@ -1833,20 +1865,21 @@ function registerOAuthRoutes(app2) {
         };
         const userResp = await fetch("https://api.github.com/user", { headers });
         const user = await userResp.json();
-        let email = user.email ?? null;
-        if (!email) {
-          const emailsResp = await fetch("https://api.github.com/user/emails", {
-            headers
-          });
+        let verifiedEmail = null;
+        const emailsResp = await fetch("https://api.github.com/user/emails", {
+          headers
+        });
+        if (emailsResp.ok) {
           const emails = await emailsResp.json();
-          email = emails.find((e) => e.primary)?.email ?? emails[0]?.email ?? null;
+          verifiedEmail = emails.find((e) => e.primary && e.verified)?.email ?? emails.find((e) => e.verified)?.email ?? null;
         }
         if (!user.id) throw new Error("Missing GitHub user ID");
         await completeSocialLogin(req, res, {
           provider: "github",
           providerId: String(user.id),
           name: user.name ?? user.login ?? null,
-          email
+          email: verifiedEmail,
+          emailVerified: Boolean(verifiedEmail)
         });
         return;
       }

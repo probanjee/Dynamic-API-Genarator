@@ -203,20 +203,32 @@ export async function upsertUser(user: InsertUser): Promise<User | null> {
   }
 
   const now = new Date();
+  const normalizedEmail =
+    typeof user.email === "string" && user.email.trim()
+      ? user.email.trim().toLowerCase()
+      : user.email === null
+        ? null
+        : undefined;
   const role =
     user.role ?? (user.openId === ENV.ownerOpenId ? "admin" : "user");
 
   if (useMemoryStore()) {
-    const idx = memoryStore.users.findIndex(u => u.openId === user.openId);
+    let idx = memoryStore.users.findIndex(u => u.openId === user.openId);
+    if (idx < 0 && normalizedEmail) {
+      idx = memoryStore.users.findIndex(
+        u => u.email?.toLowerCase() === normalizedEmail
+      );
+    }
     if (idx >= 0) {
+      const current = memoryStore.users[idx];
       const updated: User = {
-        ...memoryStore.users[idx],
+        ...current,
         ...(user.name !== undefined ? { name: user.name } : {}),
-        ...(user.email !== undefined ? { email: user.email } : {}),
+        ...(normalizedEmail !== undefined ? { email: normalizedEmail } : {}),
         ...(user.passwordHash !== undefined
           ? { passwordHash: user.passwordHash }
           : {}),
-        ...(user.loginMethod !== undefined
+        ...(user.loginMethod !== undefined && !current.passwordHash
           ? { loginMethod: user.loginMethod }
           : {}),
         ...(user.role !== undefined ? { role: user.role } : {}),
@@ -230,7 +242,7 @@ export async function upsertUser(user: InsertUser): Promise<User | null> {
       id: newId(),
       openId: user.openId,
       name: user.name ?? null,
-      email: user.email ?? null,
+      email: normalizedEmail ?? null,
       passwordHash: user.passwordHash ?? null,
       loginMethod: user.loginMethod ?? null,
       role,
@@ -248,19 +260,38 @@ export async function upsertUser(user: InsertUser): Promise<User | null> {
     return null;
   }
 
+  const usersCol = col<User>(db, "users");
+  const existingByOpenId = await usersCol.findOne({ openId: user.openId });
+  const existingByEmail =
+    !existingByOpenId && normalizedEmail
+      ? await usersCol.findOne({ email: normalizedEmail })
+      : null;
+  const targetUser = existingByOpenId ?? existingByEmail;
+
   const setFields: Partial<MongoDoc<User>> = {
     updatedAt: now,
     lastSignedIn: user.lastSignedIn ?? now,
   };
   if (user.name !== undefined) setFields.name = user.name;
-  if (user.email !== undefined) setFields.email = user.email;
+  if (normalizedEmail !== undefined) setFields.email = normalizedEmail;
   if (user.passwordHash !== undefined) {
     setFields.passwordHash = user.passwordHash;
   }
-  if (user.loginMethod !== undefined) setFields.loginMethod = user.loginMethod;
+  if (user.loginMethod !== undefined && !targetUser?.passwordHash) {
+    setFields.loginMethod = user.loginMethod;
+  }
   if (user.role !== undefined) setFields.role = user.role;
 
-  const doc = await col<User>(db, "users").findOneAndUpdate(
+  if (targetUser) {
+    const doc = await usersCol.findOneAndUpdate(
+      { _id: targetUser._id },
+      { $set: setFields },
+      { returnDocument: "after" }
+    );
+    return doc ? mapMongoDoc(doc) : mapMongoDoc(targetUser);
+  }
+
+  const doc = await usersCol.findOneAndUpdate(
     { openId: user.openId },
     {
       $set: setFields,
