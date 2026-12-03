@@ -57,17 +57,6 @@ function GitHubIcon() {
   );
 }
 
-function MicrosoftIcon() {
-  return (
-    <svg viewBox="0 0 24 24" className="h-4 w-4 shrink-0" aria-hidden="true">
-      <rect x="2" y="2" width="9.2" height="9.2" fill="#F25022" />
-      <rect x="12.8" y="2" width="9.2" height="9.2" fill="#7FBA00" />
-      <rect x="2" y="12.8" width="9.2" height="9.2" fill="#00A4EF" />
-      <rect x="12.8" y="12.8" width="9.2" height="9.2" fill="#FFB900" />
-    </svg>
-  );
-}
-
 export function AuthModal({
   open,
   onOpenChange,
@@ -150,7 +139,13 @@ export function AuthModal({
     }
   };
 
-  const handleOAuth = (provider: "google" | "github" | "microsoft") => {
+  const handleOAuth = (provider: "google" | "github") => {
+    if (providersQuery.isError) {
+      toast.error(
+        "Auth server is unreachable right now. Verify backend deployment or use Open demo workspace."
+      );
+      return;
+    }
     const providers = providersQuery.data;
     if (providers?.[provider]) {
       window.location.href = `/api/oauth/${provider}`;
@@ -160,14 +155,9 @@ export function AuthModal({
       startLogin();
       return;
     }
-    const label =
-      provider === "google"
-        ? "Google"
-        : provider === "github"
-          ? "GitHub"
-          : "Microsoft";
+    const label = provider === "google" ? "Google" : "GitHub";
     toast.error(
-      `${label} sign-in requires ${provider.toUpperCase()}_CLIENT_ID and ${provider.toUpperCase()}_CLIENT_SECRET in .env`
+      `${label} sign-in requires ${provider.toUpperCase()}_CLIENT_ID and ${provider.toUpperCase()}_CLIENT_SECRET in environment variables`
     );
   };
 
@@ -281,7 +271,7 @@ export function AuthModal({
             <div className="flex-grow border-t border-[#111827]/8" />
           </div>
 
-          <div className="grid grid-cols-3 gap-2">
+          <div className="grid grid-cols-2 gap-2">
             <Button
               type="button"
               variant="outline"
@@ -299,15 +289,6 @@ export function AuthModal({
             >
               <GitHubIcon />
               <span>GitHub</span>
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => handleOAuth("microsoft")}
-              className="w-full"
-            >
-              <MicrosoftIcon />
-              <span>Microsoft</span>
             </Button>
           </div>
 
