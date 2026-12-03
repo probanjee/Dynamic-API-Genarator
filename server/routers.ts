@@ -87,8 +87,9 @@ export const appRouter = router({
         if (!status.connected) {
           throw new TRPCError({
             code: "PRECONDITION_FAILED",
-            message:
-              "MongoDB is not configured. Set MONGODB_URI or open the demo workspace.",
+            message: status.configured
+              ? "MongoDB failed to connect. Verify your Atlas Database User password in MONGODB_URI and Network Access."
+              : "MongoDB is not configured. Set MONGODB_URI or open the demo workspace.",
           });
         }
 

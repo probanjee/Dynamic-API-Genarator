@@ -1,5 +1,6 @@
 import React, { Suspense, lazy, useEffect, useState } from "react";
 import { motion } from "framer-motion";
+import { toast } from "sonner";
 import { useAuth } from "@/_core/hooks/useAuth";
 import { AuthModal } from "@/components/apiforge/AuthModal";
 import { LandingPage } from "@/components/apiforge/LandingPage";
@@ -133,6 +134,19 @@ export default function Home() {
   const [isDemo, setIsDemo] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authMode, setAuthMode] = useState<"login" | "register">("login");
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const authError = params.get("auth_error");
+    if (authError) {
+      toast.error(authError);
+      setAuthModalOpen(true);
+      params.delete("auth_error");
+      const cleanQuery = params.toString();
+      const nextUrl = `${window.location.pathname}${cleanQuery ? `?${cleanQuery}` : ""}${window.location.hash}`;
+      window.history.replaceState({}, "", nextUrl);
+    }
+  }, []);
 
   useEffect(() => {
     const duration = 1200;

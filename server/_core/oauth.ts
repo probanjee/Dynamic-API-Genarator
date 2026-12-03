@@ -137,7 +137,10 @@ export function registerOAuthRoutes(app: Express) {
     const state = crypto.randomBytes(24).toString("hex");
     const cookieOpts = getSessionCookieOptions(req);
     res.cookie("apiforge_oauth_state", state, {
-      ...cookieOpts,
+      httpOnly: true,
+      path: "/",
+      secure: cookieOpts.secure,
+      sameSite: "lax",
       maxAge: 10 * 60 * 1000,
     });
 
@@ -179,9 +182,16 @@ export function registerOAuthRoutes(app: Express) {
       return;
     }
 
-    res.status(501).json({
-      error: `${provider} OAuth is not configured on the server`,
-    });
+    const label =
+      provider === "google"
+        ? "Google"
+        : provider === "github"
+          ? "GitHub"
+          : String(provider);
+    res.redirect(
+      302,
+      `/?auth_error=${encodeURIComponent(`${label} OAuth is not configured on the server.`)}`
+    );
   });
 
   // Social OAuth callbacks
@@ -189,12 +199,24 @@ export function registerOAuthRoutes(app: Express) {
     const provider = req.params.provider as SocialProvider;
     const code = getQueryParam(req, "code");
     const state = getQueryParam(req, "state");
+    const oauthError = getQueryParam(req, "error");
     const expectedState = parseCookieHeader(req.headers.cookie ?? "")[
       "apiforge_oauth_state"
     ];
 
+    if (oauthError) {
+      res.redirect(
+        302,
+        `/?auth_error=${encodeURIComponent(`OAuth sign-in cancelled or blocked: ${oauthError}`)}`
+      );
+      return;
+    }
+
     if (!code || !state || !expectedState || state !== expectedState) {
-      res.status(403).send("Invalid OAuth state");
+      res.redirect(
+        302,
+        `/?auth_error=${encodeURIComponent("OAuth session state expired or blocked. Please try signing in again.")}`
+      );
       return;
     }
 
@@ -330,10 +352,17 @@ export function registerOAuthRoutes(app: Express) {
         return;
       }
 
-      res.status(404).send("Unknown OAuth provider");
+      res.redirect(
+        302,
+        `/?auth_error=${encodeURIComponent("Unknown OAuth provider.")}`
+      );
     } catch (error) {
       console.error(`[OAuth:${provider}] Callback failed`, error);
-      res.status(500).send("OAuth authentication failed");
+      const rawMsg = error instanceof Error ? error.message : "OAuth authentication failed";
+      const friendly = rawMsg.toLowerCase().includes("mongodb")
+        ? "MongoDB failed to connect while finishing OAuth sign-in. Update your Atlas Database User password in MONGODB_URI."
+        : `OAuth sign-in failed: ${rawMsg}`;
+      res.redirect(302, `/?auth_error=${encodeURIComponent(friendly)}`);
     }
   });
 }

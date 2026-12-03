@@ -69,13 +69,17 @@ export function AuthModal({
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
+  const [oauthPending, setOauthPending] = useState<"google" | "github" | null>(
+    null
+  );
 
   useEffect(() => {
     setMode(initialMode);
   }, [initialMode, open]);
 
+  const utils = trpc.useUtils();
   const providersQuery = trpc.auth.providers.useQuery(undefined, {
-    enabled: open,
+    retry: 1,
   });
 
   const loginMutation = trpc.auth.login.useMutation({
@@ -139,26 +143,32 @@ export function AuthModal({
     }
   };
 
-  const handleOAuth = (provider: "google" | "github") => {
-    if (providersQuery.isError) {
+  const handleOAuth = async (provider: "google" | "github") => {
+    const label = provider === "google" ? "Google" : "GitHub";
+    setOauthPending(provider);
+    try {
+      let providers = providersQuery.data;
+      if (!providers) {
+        providers = await utils.auth.providers.fetch();
+      }
+      if (providers?.[provider]) {
+        window.location.assign(`/api/oauth/${provider}`);
+        return;
+      }
+      if (providers?.portal && import.meta.env.VITE_OAUTH_PORTAL_URL) {
+        startLogin();
+        return;
+      }
+      toast.error(
+        `${label} sign-in requires ${provider.toUpperCase()}_CLIENT_ID and ${provider.toUpperCase()}_CLIENT_SECRET in environment variables`
+      );
+    } catch {
       toast.error(
         "Auth server is unreachable right now. Verify backend deployment or use Open demo workspace."
       );
-      return;
+    } finally {
+      setOauthPending(null);
     }
-    const providers = providersQuery.data;
-    if (providers?.[provider]) {
-      window.location.href = `/api/oauth/${provider}`;
-      return;
-    }
-    if (providers?.portal && import.meta.env.VITE_OAUTH_PORTAL_URL) {
-      startLogin();
-      return;
-    }
-    const label = provider === "google" ? "Google" : "GitHub";
-    toast.error(
-      `${label} sign-in requires ${provider.toUpperCase()}_CLIENT_ID and ${provider.toUpperCase()}_CLIENT_SECRET in environment variables`
-    );
   };
 
   return (
@@ -275,19 +285,29 @@ export function AuthModal({
             <Button
               type="button"
               variant="outline"
-              onClick={() => handleOAuth("google")}
+              disabled={oauthPending !== null}
+              onClick={() => void handleOAuth("google")}
               className="w-full"
             >
-              <GoogleIcon />
+              {oauthPending === "google" ? (
+                <Loader2 className="h-4 w-4 animate-spin" strokeWidth={1.5} />
+              ) : (
+                <GoogleIcon />
+              )}
               <span>Google</span>
             </Button>
             <Button
               type="button"
               variant="outline"
-              onClick={() => handleOAuth("github")}
+              disabled={oauthPending !== null}
+              onClick={() => void handleOAuth("github")}
               className="w-full"
             >
-              <GitHubIcon />
+              {oauthPending === "github" ? (
+                <Loader2 className="h-4 w-4 animate-spin" strokeWidth={1.5} />
+              ) : (
+                <GitHubIcon />
+              )}
               <span>GitHub</span>
             </Button>
           </div>
