@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { appRouter } from "./routers";
+import { clearTestOutbox, testOutbox } from "./_core/email";
 import { resetMemoryStoreForTests, upsertUser } from "./db";
 import type { TrpcContext } from "./_core/context";
 
@@ -43,6 +44,7 @@ function createTestContext(userId = "507f1f77bcf86cd799439011"): {
 describe("APIForge MongoDB Backend Tests", () => {
   beforeEach(() => {
     resetMemoryStoreForTests();
+    clearTestOutbox();
   });
 
   it("registers and logs in a user against MongoDB repository", async () => {
@@ -185,5 +187,55 @@ describe("APIForge MongoDB Backend Tests", () => {
     expect(second?.id).toBe(first?.id);
     expect(second?.openId).toBe("google_123");
     expect(second?.email).toBe("prosun@example.com");
+  });
+
+  it("requires 4-digit OTP confirmation before creating a verified signup account", async () => {
+    const setCookies: Array<{ name: string; value: string }> = [];
+    const publicCtx: TrpcContext = {
+      user: null,
+      req: { protocol: "https", headers: {} } as TrpcContext["req"],
+      res: {
+        cookie: (name: string, value: string) => {
+          setCookies.push({ name, value });
+        },
+        clearCookie: () => {},
+      } as unknown as TrpcContext["res"],
+    };
+
+    const caller = appRouter.createCaller(publicCtx);
+    const otpReq = await caller.auth.requestSignupOtp({
+      name: "OTP Tester",
+      email: "otp-user@apiforge.dev",
+      password: "strong-password-123",
+    });
+
+    expect(otpReq.sent).toBe(true);
+    expect(otpReq.email).toBe("otp-user@apiforge.dev");
+    expect(testOutbox).toHaveLength(1);
+    const deliveredCode = testOutbox[0]?.code;
+    expect(deliveredCode).toMatch(/^\d{4}$/);
+
+    const wrongCode = deliveredCode === "0000" ? "1111" : "0000";
+    await expect(
+      caller.auth.verifySignupOtp({
+        email: "otp-user@apiforge.dev",
+        code: wrongCode,
+      })
+    ).rejects.toThrow("Invalid verification code");
+
+    const verified = await caller.auth.verifySignupOtp({
+      email: "otp-user@apiforge.dev",
+      code: deliveredCode!,
+    });
+
+    expect(verified.user.email).toBe("otp-user@apiforge.dev");
+    expect(verified.sessionToken).toBeTruthy();
+    expect(setCookies).toHaveLength(1);
+
+    const loggedIn = await caller.auth.login({
+      email: "otp-user@apiforge.dev",
+      password: "strong-password-123",
+    });
+    expect(loggedIn.user.id).toBe(verified.user.id);
   });
 });

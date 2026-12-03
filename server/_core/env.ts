@@ -25,4 +25,7 @@ export const ENV = {
   microsoftClientId: process.env.MICROSOFT_CLIENT_ID ?? "",
   microsoftClientSecret: process.env.MICROSOFT_CLIENT_SECRET ?? "",
   microsoftTenantId: process.env.MICROSOFT_TENANT_ID || "common",
+  resendApiKey: process.env.RESEND_API_KEY ?? "",
+  resendFromEmail:
+    process.env.RESEND_FROM_EMAIL || "APIForge <onboarding@resend.dev>",
 };

@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import {
@@ -8,15 +9,64 @@ import {
   toYaml,
 } from "../shared/codegen";
 import { COOKIE_NAME, ONE_YEAR_MS } from "../shared/const";
+import type { User } from "../shared/schema";
 import { ENV } from "./_core/env";
 import { getSessionCookieOptions } from "./_core/cookies";
+import { sendSignupOtpEmail } from "./_core/email";
 import { invokeLLM } from "./_core/llm";
 import { getConfiguredOAuthProviders } from "./_core/oauth";
 import { sdk } from "./_core/sdk";
 import { systemRouter } from "./_core/systemRouter";
+import type { TrpcContext } from "./_core/context";
 import { protectedProcedure, publicProcedure, router } from "./_core/trpc";
 import * as db from "./db";
 import { storagePut } from "./storage";
+
+const MAX_OTP_ATTEMPTS = 5;
+const OTP_TTL_MS = 10 * 60 * 1000;
+
+function hashOtpCode(email: string, code: string): string {
+  const secret = ENV.cookieSecret || "apiforge-otp-secret";
+  return crypto
+    .createHmac("sha256", secret)
+    .update(`${email.trim().toLowerCase()}:${code}`)
+    .digest("hex");
+}
+
+function verifyOtpHash(email: string, code: string, expectedHex: string): boolean {
+  const actual = Buffer.from(hashOtpCode(email, code), "hex");
+  const expected = Buffer.from(expectedHex, "hex");
+  if (actual.length !== expected.length) return false;
+  return crypto.timingSafeEqual(actual, expected);
+}
+
+async function ensureDatabaseConnected(): Promise<void> {
+  const status = await db.getDbStatus();
+  if (!status.connected) {
+    throw new TRPCError({
+      code: "PRECONDITION_FAILED",
+      message: status.configured
+        ? "MongoDB failed to connect. Verify your Atlas Database User password in MONGODB_URI and Network Access."
+        : "MongoDB is not configured. Set MONGODB_URI or open the demo workspace.",
+    });
+  }
+}
+
+async function issueUserSession(ctx: TrpcContext, user: User) {
+  const sessionToken = await sdk.createSessionToken(user.openId, {
+    name: user.name || user.email || "Developer",
+    expiresInMs: ONE_YEAR_MS,
+  });
+  const cookieOptions = getSessionCookieOptions(ctx.req);
+  ctx.res.cookie(COOKIE_NAME, sessionToken, {
+    ...cookieOptions,
+    maxAge: ONE_YEAR_MS,
+  });
+  return {
+    user: db.toPublicUser(user),
+    sessionToken,
+  };
+}
 
 async function requireOwnedProject(projectId: string, userId: string) {
   const project = await db.getProjectById(projectId, userId);
@@ -40,6 +90,129 @@ export const appRouter = router({
       return getConfiguredOAuthProviders();
     }),
 
+    requestSignupOtp: publicProcedure
+      .input(
+        z.object({
+          name: z.string().trim().min(1, "Name is required").max(80),
+          email: z.string().trim().email("Valid email is required"),
+          password: z
+            .string()
+            .min(8, "Password must be at least 8 characters")
+            .max(128),
+        })
+      )
+      .mutation(async ({ input }) => {
+        await ensureDatabaseConnected();
+        const email = input.email.trim().toLowerCase();
+        const existing = await db.getUserByEmail(email);
+        if (existing) {
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message: "An account with this email already exists",
+          });
+        }
+
+        const code = String(crypto.randomInt(0, 10000)).padStart(4, "0");
+        await db.saveSignupOtp({
+          email,
+          name: input.name.trim(),
+          passwordHash: db.hashPassword(input.password),
+          otpHash: hashOtpCode(email, code),
+          expiresAt: new Date(Date.now() + OTP_TTL_MS),
+        });
+
+        try {
+          await sendSignupOtpEmail({
+            to: email,
+            name: input.name.trim(),
+            code,
+          });
+        } catch (err) {
+          await db.deleteSignupOtp(email);
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message:
+              err instanceof Error
+                ? err.message
+                : "Failed to deliver verification code",
+          });
+        }
+
+        return {
+          sent: true as const,
+          email,
+          expiresInSeconds: Math.floor(OTP_TTL_MS / 1000),
+          resendAfterSeconds: 60,
+        };
+      }),
+
+    verifySignupOtp: publicProcedure
+      .input(
+        z.object({
+          email: z.string().trim().email("Valid email is required"),
+          code: z
+            .string()
+            .trim()
+            .regex(/^\d{4}$/, "Enter the 4-digit verification code"),
+        })
+      )
+      .mutation(async ({ ctx, input }) => {
+        await ensureDatabaseConnected();
+        const email = input.email.trim().toLowerCase();
+        const record = await db.getSignupOtp(email);
+        if (!record) {
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message:
+              "Verification session expired or not found. Request a new code.",
+          });
+        }
+
+        if (record.expiresAt.getTime() < Date.now()) {
+          await db.deleteSignupOtp(email);
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message: "Verification code expired. Click Resend for a new code.",
+          });
+        }
+
+        if (record.attempts >= MAX_OTP_ATTEMPTS) {
+          await db.deleteSignupOtp(email);
+          throw new TRPCError({
+            code: "TOO_MANY_REQUESTS",
+            message: "Too many incorrect attempts. Request a new code.",
+          });
+        }
+
+        if (!verifyOtpHash(email, input.code, record.otpHash)) {
+          const attempts = await db.incrementSignupOtpAttempts(email);
+          const remaining = Math.max(0, MAX_OTP_ATTEMPTS - attempts);
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message:
+              remaining > 0
+                ? `Invalid verification code (${remaining} attempts remaining)`
+                : "Too many incorrect attempts. Request a new code.",
+          });
+        }
+
+        try {
+          const user = await db.createUserWithPasswordHash({
+            name: record.name,
+            email: record.email,
+            passwordHash: record.passwordHash,
+          });
+          await db.deleteSignupOtp(email);
+          return await issueUserSession(ctx, user);
+        } catch (err) {
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message:
+              err instanceof Error ? err.message : "Account creation failed",
+          });
+        }
+      }),
+
     register: publicProcedure
       .input(
         z.object({
@@ -54,19 +227,7 @@ export const appRouter = router({
       .mutation(async ({ ctx, input }) => {
         try {
           const user = await db.registerLocalUser(input);
-          const sessionToken = await sdk.createSessionToken(user.openId, {
-            name: user.name || user.email || "Developer",
-            expiresInMs: ONE_YEAR_MS,
-          });
-          const cookieOptions = getSessionCookieOptions(ctx.req);
-          ctx.res.cookie(COOKIE_NAME, sessionToken, {
-            ...cookieOptions,
-            maxAge: ONE_YEAR_MS,
-          });
-          return {
-            user: db.toPublicUser(user),
-            sessionToken,
-          };
+          return await issueUserSession(ctx, user);
         } catch (err) {
           throw new TRPCError({
             code: "BAD_REQUEST",
@@ -83,15 +244,7 @@ export const appRouter = router({
         })
       )
       .mutation(async ({ ctx, input }) => {
-        const status = await db.getDbStatus();
-        if (!status.connected) {
-          throw new TRPCError({
-            code: "PRECONDITION_FAILED",
-            message: status.configured
-              ? "MongoDB failed to connect. Verify your Atlas Database User password in MONGODB_URI and Network Access."
-              : "MongoDB is not configured. Set MONGODB_URI or open the demo workspace.",
-          });
-        }
+        await ensureDatabaseConnected();
 
         const user = await db.getUserByEmail(input.email);
         if (
@@ -106,20 +259,7 @@ export const appRouter = router({
         }
 
         await db.touchUserSignIn(user.openId, new Date());
-        const sessionToken = await sdk.createSessionToken(user.openId, {
-          name: user.name || user.email || "Developer",
-          expiresInMs: ONE_YEAR_MS,
-        });
-        const cookieOptions = getSessionCookieOptions(ctx.req);
-        ctx.res.cookie(COOKIE_NAME, sessionToken, {
-          ...cookieOptions,
-          maxAge: ONE_YEAR_MS,
-        });
-
-        return {
-          user: db.toPublicUser(user),
-          sessionToken,
-        };
+        return await issueUserSession(ctx, user);
       }),
 
     logout: publicProcedure.mutation(({ ctx }) => {

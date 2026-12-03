@@ -33,8 +33,20 @@ const globalMongo = globalThis as typeof globalThis & {
 const isTestEnv =
   process.env.VITEST === "true" || process.env.NODE_ENV === "test";
 
+export interface SignupOtpRecord {
+  email: string;
+  name: string;
+  passwordHash: string;
+  otpHash: string;
+  attempts: number;
+  expiresAt: Date;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
 interface MemoryStore {
   users: User[];
+  signupOtps: SignupOtpRecord[];
   projects: Project[];
   projectMembers: ProjectMember[];
   endpoints: Endpoint[];
@@ -47,6 +59,7 @@ interface MemoryStore {
 
 const memoryStore: MemoryStore = {
   users: [],
+  signupOtps: [],
   projects: [],
   projectMembers: [],
   endpoints: [],
@@ -103,6 +116,7 @@ function useMemoryStore(): boolean {
 
 export function resetMemoryStoreForTests(): void {
   memoryStore.users = [];
+  memoryStore.signupOtps = [];
   memoryStore.projects = [];
   memoryStore.projectMembers = [];
   memoryStore.endpoints = [];
@@ -120,6 +134,10 @@ async function ensureIndexes(db: Db): Promise<void> {
     db
       .collection("users")
       .createIndex({ email: 1 }, { unique: true, sparse: true }),
+    db.collection("signup_otps").createIndex({ email: 1 }, { unique: true }),
+    db
+      .collection("signup_otps")
+      .createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }),
     db
       .collection("projects")
       .createIndex({ userId: 1, updatedAt: -1 }),
@@ -354,10 +372,10 @@ export async function getUserByEmail(email: string): Promise<User | undefined> {
   return doc ? mapMongoDoc(doc) : undefined;
 }
 
-export async function registerLocalUser(input: {
+export async function createUserWithPasswordHash(input: {
   name: string;
   email: string;
-  password: string;
+  passwordHash: string;
 }): Promise<User> {
   const email = input.email.trim().toLowerCase();
   const existing = await getUserByEmail(email);
@@ -367,7 +385,6 @@ export async function registerLocalUser(input: {
 
   const now = new Date();
   const openId = `local_${crypto.randomUUID()}`;
-  const passwordHash = hashPassword(input.password);
 
   if (useMemoryStore()) {
     const created: User = {
@@ -375,7 +392,7 @@ export async function registerLocalUser(input: {
       openId,
       name: input.name.trim(),
       email,
-      passwordHash,
+      passwordHash: input.passwordHash,
       loginMethod: "password",
       role: "user",
       createdAt: now,
@@ -393,7 +410,7 @@ export async function registerLocalUser(input: {
     openId,
     name: input.name.trim(),
     email,
-    passwordHash,
+    passwordHash: input.passwordHash,
     loginMethod: "password",
     role: "user",
     createdAt: now,
@@ -402,6 +419,126 @@ export async function registerLocalUser(input: {
   };
   await col<User>(db, "users").insertOne(doc);
   return mapMongoDoc(doc);
+}
+
+export async function registerLocalUser(input: {
+  name: string;
+  email: string;
+  password: string;
+}): Promise<User> {
+  return await createUserWithPasswordHash({
+    name: input.name,
+    email: input.email,
+    passwordHash: hashPassword(input.password),
+  });
+}
+
+export async function saveSignupOtp(input: {
+  email: string;
+  name: string;
+  passwordHash: string;
+  otpHash: string;
+  expiresAt: Date;
+}): Promise<void> {
+  const email = input.email.trim().toLowerCase();
+  const now = new Date();
+  if (useMemoryStore()) {
+    const idx = memoryStore.signupOtps.findIndex(item => item.email === email);
+    const next: SignupOtpRecord = {
+      email,
+      name: input.name.trim(),
+      passwordHash: input.passwordHash,
+      otpHash: input.otpHash,
+      attempts: 0,
+      expiresAt: input.expiresAt,
+      createdAt: idx >= 0 ? memoryStore.signupOtps[idx].createdAt : now,
+      updatedAt: now,
+    };
+    if (idx >= 0) {
+      memoryStore.signupOtps[idx] = next;
+    } else {
+      memoryStore.signupOtps.push(next);
+    }
+    return;
+  }
+
+  const db = await requireMongoDb();
+  await db.collection("signup_otps").updateOne(
+    { email },
+    {
+      $set: {
+        email,
+        name: input.name.trim(),
+        passwordHash: input.passwordHash,
+        otpHash: input.otpHash,
+        attempts: 0,
+        expiresAt: input.expiresAt,
+        updatedAt: now,
+      },
+      $setOnInsert: {
+        createdAt: now,
+      },
+    },
+    { upsert: true }
+  );
+}
+
+export async function getSignupOtp(
+  email: string
+): Promise<SignupOtpRecord | null> {
+  const normalized = email.trim().toLowerCase();
+  if (useMemoryStore()) {
+    return memoryStore.signupOtps.find(item => item.email === normalized) ?? null;
+  }
+  const db = await requireMongoDb();
+  const doc = await db
+    .collection<SignupOtpRecord & { _id: ObjectId }>("signup_otps")
+    .findOne({ email: normalized });
+  if (!doc) return null;
+  return {
+    email: doc.email,
+    name: doc.name,
+    passwordHash: doc.passwordHash,
+    otpHash: doc.otpHash,
+    attempts: doc.attempts ?? 0,
+    expiresAt: new Date(doc.expiresAt),
+    createdAt: new Date(doc.createdAt),
+    updatedAt: new Date(doc.updatedAt),
+  };
+}
+
+export async function incrementSignupOtpAttempts(
+  email: string
+): Promise<number> {
+  const normalized = email.trim().toLowerCase();
+  if (useMemoryStore()) {
+    const item = memoryStore.signupOtps.find(r => r.email === normalized);
+    if (!item) return 0;
+    item.attempts += 1;
+    item.updatedAt = new Date();
+    return item.attempts;
+  }
+  const db = await requireMongoDb();
+  const updated = await db
+    .collection<SignupOtpRecord>("signup_otps")
+    .findOneAndUpdate(
+      { email: normalized },
+      { $inc: { attempts: 1 }, $set: { updatedAt: new Date() } },
+      { returnDocument: "after" }
+    );
+  return updated?.attempts ?? 0;
+}
+
+export async function deleteSignupOtp(email: string): Promise<void> {
+  const normalized = email.trim().toLowerCase();
+  if (useMemoryStore()) {
+    memoryStore.signupOtps = memoryStore.signupOtps.filter(
+      item => item.email !== normalized
+    );
+    return;
+  }
+  const db = await requireMongoDb();
+  await db.collection("signup_otps").deleteOne({ email: normalized });
 }
 
 /* -------------------------------------------------------------------------- */

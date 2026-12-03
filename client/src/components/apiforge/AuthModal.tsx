@@ -12,6 +12,16 @@ import {
 import { Input } from "@/components/ui/input";
 import { Eye, EyeOff, Loader2, Lock, Mail, Terminal, User } from "lucide-react";
 import { toast } from "sonner";
+import { OtpVerifyCard } from "./OtpVerifyCard";
+
+function persistSessionCookie(sessionToken?: string) {
+  if (!sessionToken) return;
+  try {
+    sessionStorage.setItem("auth-cookie", `app_session_id=${sessionToken}`);
+  } catch {
+    // ignore storage unavailability
+  }
+}
 
 interface AuthModalProps {
   open: boolean;
@@ -72,9 +82,22 @@ export function AuthModal({
   const [oauthPending, setOauthPending] = useState<"google" | "github" | null>(
     null
   );
+  const [step, setStep] = useState<"form" | "otp">("form");
+  const [pendingSignup, setPendingSignup] = useState<{
+    name: string;
+    email: string;
+    password: string;
+    cooldownSeconds: number;
+  } | null>(null);
+  const verifiedTokenRef = React.useRef<string | undefined>(undefined);
 
   useEffect(() => {
     setMode(initialMode);
+    if (!open) {
+      setStep("form");
+      setPendingSignup(null);
+      verifiedTokenRef.current = undefined;
+    }
   }, [initialMode, open]);
 
   const utils = trpc.useUtils();
@@ -84,16 +107,7 @@ export function AuthModal({
 
   const loginMutation = trpc.auth.login.useMutation({
     onSuccess: async res => {
-      if (res.sessionToken) {
-        try {
-          sessionStorage.setItem(
-            "auth-cookie",
-            `app_session_id=${res.sessionToken}`
-          );
-        } catch {
-          // ignore storage unavailability
-        }
-      }
+      persistSessionCookie(res.sessionToken);
       toast.success("Signed in");
       onOpenChange(false);
       await onSuccessAuth(res.sessionToken);
@@ -101,30 +115,19 @@ export function AuthModal({
     onError: err => toast.error(err.message),
   });
 
-  const registerMutation = trpc.auth.register.useMutation({
-    onSuccess: async res => {
-      if (res.sessionToken) {
-        try {
-          sessionStorage.setItem(
-            "auth-cookie",
-            `app_session_id=${res.sessionToken}`
-          );
-        } catch {
-          // ignore storage unavailability
-        }
-      }
-      toast.success("Account created");
-      onOpenChange(false);
-      await onSuccessAuth(res.sessionToken);
-    },
+  const requestOtpMutation = trpc.auth.requestSignupOtp.useMutation({
     onError: err => toast.error(err.message),
   });
 
-  const isPending = loginMutation.isPending || registerMutation.isPending;
+  const verifyOtpMutation = trpc.auth.verifySignupOtp.useMutation();
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const isPending =
+    loginMutation.isPending || requestOtpMutation.isPending;
+
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!email.trim() || !password) {
+    const trimmedEmail = email.trim();
+    if (!trimmedEmail || !password) {
       toast.error("Enter email and password");
       return;
     }
@@ -133,13 +136,29 @@ export function AuthModal({
         toast.error("Enter your name");
         return;
       }
-      registerMutation.mutate({
-        name: name.trim(),
-        email: email.trim(),
-        password,
-      });
+      if (password.length < 8) {
+        toast.error("Password must be at least 8 characters");
+        return;
+      }
+      try {
+        const res = await requestOtpMutation.mutateAsync({
+          name: name.trim(),
+          email: trimmedEmail,
+          password,
+        });
+        setPendingSignup({
+          name: name.trim(),
+          email: res.email,
+          password,
+          cooldownSeconds: res.resendAfterSeconds,
+        });
+        setStep("otp");
+        toast.success(`Verification code sent to ${res.email}`);
+      } catch {
+        // surfaced via mutation onError toast
+      }
     } else {
-      loginMutation.mutate({ email: email.trim(), password });
+      loginMutation.mutate({ email: trimmedEmail, password });
     }
   };
 
@@ -173,21 +192,69 @@ export function AuthModal({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-md p-6">
-        <DialogHeader>
-          <DialogTitle>
-            {mode === "register"
-              ? "Create an APIForge account"
-              : "Sign in to APIForge"}
-          </DialogTitle>
-          <DialogDescription>
-            {mode === "register"
-                ? "Save API specifications, security audits, and backend scaffolds"
-                : "Access your saved API specifications and scaffolds"}
-          </DialogDescription>
-        </DialogHeader>
+      <DialogContent
+        className={
+          step === "otp" && pendingSignup
+            ? "max-w-md border border-white/12 bg-[#0b0d14]/95 p-6 text-[#eef0f5] shadow-[0_24px_64px_rgba(0,0,0,0.55)] backdrop-blur-xl [&_[data-slot=dialog-close]]:text-[#9ca3af] [&_[data-slot=dialog-close]:hover]:bg-white/10 [&_[data-slot=dialog-close]:hover]:text-white"
+            : "max-w-md p-6"
+        }
+      >
+        {step === "otp" && pendingSignup ? (
+          <>
+            <DialogHeader className="sr-only">
+              <DialogTitle>Verify OTP</DialogTitle>
+              <DialogDescription>
+                Enter the 4-digit security code sent to {pendingSignup.email}
+              </DialogDescription>
+            </DialogHeader>
+            <OtpVerifyCard
+              email={pendingSignup.email}
+              initialCooldownSeconds={pendingSignup.cooldownSeconds}
+              onBack={() => {
+                setStep("form");
+              }}
+              onResendOtp={async () => {
+                const res = await requestOtpMutation.mutateAsync({
+                  name: pendingSignup.name,
+                  email: pendingSignup.email,
+                  password: pendingSignup.password,
+                });
+                toast.success(`New code sent to ${res.email}`);
+              }}
+              onVerifyOtp={async otpCode => {
+                const res = await verifyOtpMutation.mutateAsync({
+                  email: pendingSignup.email,
+                  code: otpCode,
+                });
+                persistSessionCookie(res.sessionToken);
+                verifiedTokenRef.current = res.sessionToken;
+              }}
+              onVerifiedComplete={async () => {
+                const token = verifiedTokenRef.current;
+                setStep("form");
+                setPendingSignup(null);
+                onOpenChange(false);
+                toast.success("Account verified and created");
+                await onSuccessAuth(token);
+              }}
+            />
+          </>
+        ) : (
+          <>
+            <DialogHeader>
+              <DialogTitle>
+                {mode === "register"
+                  ? "Create an APIForge account"
+                  : "Sign in to APIForge"}
+              </DialogTitle>
+              <DialogDescription>
+                {mode === "register"
+                  ? "Save API specifications, security audits, and backend scaffolds"
+                  : "Access your saved API specifications and scaffolds"}
+              </DialogDescription>
+            </DialogHeader>
 
-        <form onSubmit={handleSubmit} className="space-y-4">
+            <form onSubmit={handleSubmit} className="space-y-4">
           {mode === "register" && (
             <div className="space-y-1.5">
               <label className="block text-xs font-medium text-[#4b5565]">
@@ -340,6 +407,8 @@ export function AuthModal({
               </button>
             </div>
           </div>
+          </>
+        )}
       </DialogContent>
     </Dialog>
   );

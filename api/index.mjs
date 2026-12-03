@@ -24,7 +24,9 @@ var ENV = {
   githubClientSecret: process.env.GITHUB_CLIENT_SECRET ?? "",
   microsoftClientId: process.env.MICROSOFT_CLIENT_ID ?? "",
   microsoftClientSecret: process.env.MICROSOFT_CLIENT_SECRET ?? "",
-  microsoftTenantId: process.env.MICROSOFT_TENANT_ID || "common"
+  microsoftTenantId: process.env.MICROSOFT_TENANT_ID || "common",
+  resendApiKey: process.env.RESEND_API_KEY ?? "",
+  resendFromEmail: process.env.RESEND_FROM_EMAIL || "APIForge <onboarding@resend.dev>"
 };
 
 // server/db.ts
@@ -32,6 +34,7 @@ var globalMongo = globalThis;
 var isTestEnv = process.env.VITEST === "true" || process.env.NODE_ENV === "test";
 var memoryStore = {
   users: [],
+  signupOtps: [],
   projects: [],
   projectMembers: [],
   endpoints: [],
@@ -80,6 +83,8 @@ async function ensureIndexes(db) {
   await Promise.all([
     db.collection("users").createIndex({ openId: 1 }, { unique: true }),
     db.collection("users").createIndex({ email: 1 }, { unique: true, sparse: true }),
+    db.collection("signup_otps").createIndex({ email: 1 }, { unique: true }),
+    db.collection("signup_otps").createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }),
     db.collection("projects").createIndex({ userId: 1, updatedAt: -1 }),
     db.collection("project_members").createIndex({ projectId: 1 }),
     db.collection("endpoints").createIndex({ projectId: 1, path: 1 }),
@@ -260,7 +265,7 @@ async function getUserByEmail(email) {
   const doc = await col(db, "users").findOne({ email: normalized });
   return doc ? mapMongoDoc(doc) : void 0;
 }
-async function registerLocalUser(input) {
+async function createUserWithPasswordHash(input) {
   const email = input.email.trim().toLowerCase();
   const existing = await getUserByEmail(email);
   if (existing) {
@@ -268,14 +273,13 @@ async function registerLocalUser(input) {
   }
   const now = /* @__PURE__ */ new Date();
   const openId = `local_${crypto2.randomUUID()}`;
-  const passwordHash = hashPassword(input.password);
   if (useMemoryStore()) {
     const created = {
       id: newId(),
       openId,
       name: input.name.trim(),
       email,
-      passwordHash,
+      passwordHash: input.passwordHash,
       loginMethod: "password",
       role: "user",
       createdAt: now,
@@ -292,7 +296,7 @@ async function registerLocalUser(input) {
     openId,
     name: input.name.trim(),
     email,
-    passwordHash,
+    passwordHash: input.passwordHash,
     loginMethod: "password",
     role: "user",
     createdAt: now,
@@ -301,6 +305,102 @@ async function registerLocalUser(input) {
   };
   await col(db, "users").insertOne(doc);
   return mapMongoDoc(doc);
+}
+async function registerLocalUser(input) {
+  return await createUserWithPasswordHash({
+    name: input.name,
+    email: input.email,
+    passwordHash: hashPassword(input.password)
+  });
+}
+async function saveSignupOtp(input) {
+  const email = input.email.trim().toLowerCase();
+  const now = /* @__PURE__ */ new Date();
+  if (useMemoryStore()) {
+    const idx = memoryStore.signupOtps.findIndex((item) => item.email === email);
+    const next = {
+      email,
+      name: input.name.trim(),
+      passwordHash: input.passwordHash,
+      otpHash: input.otpHash,
+      attempts: 0,
+      expiresAt: input.expiresAt,
+      createdAt: idx >= 0 ? memoryStore.signupOtps[idx].createdAt : now,
+      updatedAt: now
+    };
+    if (idx >= 0) {
+      memoryStore.signupOtps[idx] = next;
+    } else {
+      memoryStore.signupOtps.push(next);
+    }
+    return;
+  }
+  const db = await requireMongoDb();
+  await db.collection("signup_otps").updateOne(
+    { email },
+    {
+      $set: {
+        email,
+        name: input.name.trim(),
+        passwordHash: input.passwordHash,
+        otpHash: input.otpHash,
+        attempts: 0,
+        expiresAt: input.expiresAt,
+        updatedAt: now
+      },
+      $setOnInsert: {
+        createdAt: now
+      }
+    },
+    { upsert: true }
+  );
+}
+async function getSignupOtp(email) {
+  const normalized = email.trim().toLowerCase();
+  if (useMemoryStore()) {
+    return memoryStore.signupOtps.find((item) => item.email === normalized) ?? null;
+  }
+  const db = await requireMongoDb();
+  const doc = await db.collection("signup_otps").findOne({ email: normalized });
+  if (!doc) return null;
+  return {
+    email: doc.email,
+    name: doc.name,
+    passwordHash: doc.passwordHash,
+    otpHash: doc.otpHash,
+    attempts: doc.attempts ?? 0,
+    expiresAt: new Date(doc.expiresAt),
+    createdAt: new Date(doc.createdAt),
+    updatedAt: new Date(doc.updatedAt)
+  };
+}
+async function incrementSignupOtpAttempts(email) {
+  const normalized = email.trim().toLowerCase();
+  if (useMemoryStore()) {
+    const item = memoryStore.signupOtps.find((r) => r.email === normalized);
+    if (!item) return 0;
+    item.attempts += 1;
+    item.updatedAt = /* @__PURE__ */ new Date();
+    return item.attempts;
+  }
+  const db = await requireMongoDb();
+  const updated = await db.collection("signup_otps").findOneAndUpdate(
+    { email: normalized },
+    { $inc: { attempts: 1 }, $set: { updatedAt: /* @__PURE__ */ new Date() } },
+    { returnDocument: "after" }
+  );
+  return updated?.attempts ?? 0;
+}
+async function deleteSignupOtp(email) {
+  const normalized = email.trim().toLowerCase();
+  if (useMemoryStore()) {
+    memoryStore.signupOtps = memoryStore.signupOtps.filter(
+      (item) => item.email !== normalized
+    );
+    return;
+  }
+  const db = await requireMongoDb();
+  await db.collection("signup_otps").deleteOne({ email: normalized });
 }
 async function listProjectsByUser(userId) {
   if (useMemoryStore()) {
@@ -797,6 +897,7 @@ async function listAuditLogs(projectId, limit = 20) {
 }
 
 // server/routers.ts
+import crypto4 from "node:crypto";
 import { TRPCError as TRPCError3 } from "@trpc/server";
 import { z as z2 } from "zod";
 
@@ -1172,6 +1273,95 @@ function getSessionCookieOptions(req) {
     sameSite: secure ? "none" : "lax",
     secure
   };
+}
+
+// server/_core/email.ts
+var isTestEnv2 = process.env.VITEST === "true" || process.env.NODE_ENV === "test";
+var testOutbox = [];
+function escapeHtml(value) {
+  return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+}
+async function sendSignupOtpEmail(input) {
+  if (isTestEnv2 && process.env.USE_LIVE_RESEND_IN_TESTS !== "true") {
+    testOutbox.push({
+      to: input.to,
+      name: input.name,
+      code: input.code,
+      sentAt: /* @__PURE__ */ new Date()
+    });
+    return;
+  }
+  if (!ENV.resendApiKey) {
+    throw new Error(
+      "Email verification requires RESEND_API_KEY in environment variables."
+    );
+  }
+  const safeName = escapeHtml(input.name || "Developer");
+  const safeCode = escapeHtml(input.code);
+  const spacedDigits = safeCode.split("").join(" ");
+  const html = `
+<!DOCTYPE html>
+<html>
+  <body style="margin:0;padding:32px 16px;background:#f5f7fa;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#111827;">
+    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:480px;margin:0 auto;background:#ffffff;border:1px solid #e5e7eb;border-radius:16px;overflow:hidden;">
+      <tr>
+        <td style="padding:28px 28px 20px;background:#0b0d14;color:#ffffff;">
+          <div style="font-size:16px;font-weight:600;letter-spacing:-0.01em;">APIForge</div>
+          <div style="margin-top:6px;font-size:13px;color:#a3a9b8;">Verify your email address</div>
+        </td>
+      </tr>
+      <tr>
+        <td style="padding:28px;">
+          <p style="margin:0 0 12px;font-size:14px;line-height:1.6;color:#374151;">
+            Hi ${safeName},
+          </p>
+          <p style="margin:0 0 20px;font-size:14px;line-height:1.6;color:#374151;">
+            Enter the 4-digit verification code below to confirm your APIForge account:
+          </p>
+          <div style="padding:18px 20px;background:#0b0d14;border-radius:12px;text-align:center;">
+            <span style="font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:32px;font-weight:700;letter-spacing:0.35em;color:#ffffff;">
+              ${spacedDigits}
+            </span>
+          </div>
+          <p style="margin:20px 0 0;font-size:12px;line-height:1.6;color:#6b7487;">
+            This code expires in 10 minutes. If you did not request an APIForge account, you can safely ignore this email.
+          </p>
+        </td>
+      </tr>
+    </table>
+  </body>
+</html>`.trim();
+  const text = [
+    `Hi ${input.name || "Developer"},`,
+    "",
+    `Your APIForge verification code is: ${input.code}`,
+    "",
+    "This code expires in 10 minutes."
+  ].join("\n");
+  const response = await fetch("https://api.resend.com/emails", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${ENV.resendApiKey}`,
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify({
+      from: ENV.resendFromEmail,
+      to: [input.to],
+      subject: `${input.code} is your APIForge verification code`,
+      html,
+      text
+    })
+  });
+  if (!response.ok) {
+    const raw = await response.text();
+    let detail = raw;
+    try {
+      const parsed = JSON.parse(raw);
+      detail = parsed.message || parsed.error || raw;
+    } catch {
+    }
+    throw new Error(`Could not deliver verification email: ${detail}`);
+  }
 }
 
 // server/_core/llm.ts
@@ -2116,6 +2306,42 @@ async function storagePut(relKey, data, contentType = "application/octet-stream"
 }
 
 // server/routers.ts
+var MAX_OTP_ATTEMPTS = 5;
+var OTP_TTL_MS = 10 * 60 * 1e3;
+function hashOtpCode(email, code) {
+  const secret = ENV.cookieSecret || "apiforge-otp-secret";
+  return crypto4.createHmac("sha256", secret).update(`${email.trim().toLowerCase()}:${code}`).digest("hex");
+}
+function verifyOtpHash(email, code, expectedHex) {
+  const actual = Buffer.from(hashOtpCode(email, code), "hex");
+  const expected = Buffer.from(expectedHex, "hex");
+  if (actual.length !== expected.length) return false;
+  return crypto4.timingSafeEqual(actual, expected);
+}
+async function ensureDatabaseConnected() {
+  const status = await getDbStatus();
+  if (!status.connected) {
+    throw new TRPCError3({
+      code: "PRECONDITION_FAILED",
+      message: status.configured ? "MongoDB failed to connect. Verify your Atlas Database User password in MONGODB_URI and Network Access." : "MongoDB is not configured. Set MONGODB_URI or open the demo workspace."
+    });
+  }
+}
+async function issueUserSession(ctx, user) {
+  const sessionToken = await sdk.createSessionToken(user.openId, {
+    name: user.name || user.email || "Developer",
+    expiresInMs: ONE_YEAR_MS
+  });
+  const cookieOptions = getSessionCookieOptions(ctx.req);
+  ctx.res.cookie(COOKIE_NAME, sessionToken, {
+    ...cookieOptions,
+    maxAge: ONE_YEAR_MS
+  });
+  return {
+    user: toPublicUser(user),
+    sessionToken
+  };
+}
 async function requireOwnedProject(projectId, userId) {
   const project = await getProjectById(projectId, userId);
   if (!project) {
@@ -2133,6 +2359,102 @@ var appRouter = router({
     providers: publicProcedure.query(() => {
       return getConfiguredOAuthProviders();
     }),
+    requestSignupOtp: publicProcedure.input(
+      z2.object({
+        name: z2.string().trim().min(1, "Name is required").max(80),
+        email: z2.string().trim().email("Valid email is required"),
+        password: z2.string().min(8, "Password must be at least 8 characters").max(128)
+      })
+    ).mutation(async ({ input }) => {
+      await ensureDatabaseConnected();
+      const email = input.email.trim().toLowerCase();
+      const existing = await getUserByEmail(email);
+      if (existing) {
+        throw new TRPCError3({
+          code: "BAD_REQUEST",
+          message: "An account with this email already exists"
+        });
+      }
+      const code = String(crypto4.randomInt(0, 1e4)).padStart(4, "0");
+      await saveSignupOtp({
+        email,
+        name: input.name.trim(),
+        passwordHash: hashPassword(input.password),
+        otpHash: hashOtpCode(email, code),
+        expiresAt: new Date(Date.now() + OTP_TTL_MS)
+      });
+      try {
+        await sendSignupOtpEmail({
+          to: email,
+          name: input.name.trim(),
+          code
+        });
+      } catch (err) {
+        await deleteSignupOtp(email);
+        throw new TRPCError3({
+          code: "BAD_REQUEST",
+          message: err instanceof Error ? err.message : "Failed to deliver verification code"
+        });
+      }
+      return {
+        sent: true,
+        email,
+        expiresInSeconds: Math.floor(OTP_TTL_MS / 1e3),
+        resendAfterSeconds: 60
+      };
+    }),
+    verifySignupOtp: publicProcedure.input(
+      z2.object({
+        email: z2.string().trim().email("Valid email is required"),
+        code: z2.string().trim().regex(/^\d{4}$/, "Enter the 4-digit verification code")
+      })
+    ).mutation(async ({ ctx, input }) => {
+      await ensureDatabaseConnected();
+      const email = input.email.trim().toLowerCase();
+      const record = await getSignupOtp(email);
+      if (!record) {
+        throw new TRPCError3({
+          code: "BAD_REQUEST",
+          message: "Verification session expired or not found. Request a new code."
+        });
+      }
+      if (record.expiresAt.getTime() < Date.now()) {
+        await deleteSignupOtp(email);
+        throw new TRPCError3({
+          code: "BAD_REQUEST",
+          message: "Verification code expired. Click Resend for a new code."
+        });
+      }
+      if (record.attempts >= MAX_OTP_ATTEMPTS) {
+        await deleteSignupOtp(email);
+        throw new TRPCError3({
+          code: "TOO_MANY_REQUESTS",
+          message: "Too many incorrect attempts. Request a new code."
+        });
+      }
+      if (!verifyOtpHash(email, input.code, record.otpHash)) {
+        const attempts = await incrementSignupOtpAttempts(email);
+        const remaining = Math.max(0, MAX_OTP_ATTEMPTS - attempts);
+        throw new TRPCError3({
+          code: "BAD_REQUEST",
+          message: remaining > 0 ? `Invalid verification code (${remaining} attempts remaining)` : "Too many incorrect attempts. Request a new code."
+        });
+      }
+      try {
+        const user = await createUserWithPasswordHash({
+          name: record.name,
+          email: record.email,
+          passwordHash: record.passwordHash
+        });
+        await deleteSignupOtp(email);
+        return await issueUserSession(ctx, user);
+      } catch (err) {
+        throw new TRPCError3({
+          code: "BAD_REQUEST",
+          message: err instanceof Error ? err.message : "Account creation failed"
+        });
+      }
+    }),
     register: publicProcedure.input(
       z2.object({
         name: z2.string().trim().min(1, "Name is required").max(80),
@@ -2142,19 +2464,7 @@ var appRouter = router({
     ).mutation(async ({ ctx, input }) => {
       try {
         const user = await registerLocalUser(input);
-        const sessionToken = await sdk.createSessionToken(user.openId, {
-          name: user.name || user.email || "Developer",
-          expiresInMs: ONE_YEAR_MS
-        });
-        const cookieOptions = getSessionCookieOptions(ctx.req);
-        ctx.res.cookie(COOKIE_NAME, sessionToken, {
-          ...cookieOptions,
-          maxAge: ONE_YEAR_MS
-        });
-        return {
-          user: toPublicUser(user),
-          sessionToken
-        };
+        return await issueUserSession(ctx, user);
       } catch (err) {
         throw new TRPCError3({
           code: "BAD_REQUEST",
@@ -2168,13 +2478,7 @@ var appRouter = router({
         password: z2.string().min(1, "Password is required")
       })
     ).mutation(async ({ ctx, input }) => {
-      const status = await getDbStatus();
-      if (!status.connected) {
-        throw new TRPCError3({
-          code: "PRECONDITION_FAILED",
-          message: status.configured ? "MongoDB failed to connect. Verify your Atlas Database User password in MONGODB_URI and Network Access." : "MongoDB is not configured. Set MONGODB_URI or open the demo workspace."
-        });
-      }
+      await ensureDatabaseConnected();
       const user = await getUserByEmail(input.email);
       if (!user || !user.passwordHash || !verifyPassword(input.password, user.passwordHash)) {
         throw new TRPCError3({
@@ -2183,19 +2487,7 @@ var appRouter = router({
         });
       }
       await touchUserSignIn(user.openId, /* @__PURE__ */ new Date());
-      const sessionToken = await sdk.createSessionToken(user.openId, {
-        name: user.name || user.email || "Developer",
-        expiresInMs: ONE_YEAR_MS
-      });
-      const cookieOptions = getSessionCookieOptions(ctx.req);
-      ctx.res.cookie(COOKIE_NAME, sessionToken, {
-        ...cookieOptions,
-        maxAge: ONE_YEAR_MS
-      });
-      return {
-        user: toPublicUser(user),
-        sessionToken
-      };
+      return await issueUserSession(ctx, user);
     }),
     logout: publicProcedure.mutation(({ ctx }) => {
       const cookieOptions = getSessionCookieOptions(ctx.req);
