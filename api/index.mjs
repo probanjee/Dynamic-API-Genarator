@@ -40,6 +40,7 @@ var isTestEnv = process.env.VITEST === "true" || process.env.NODE_ENV === "test"
 var memoryStore = {
   users: [],
   signupOtps: [],
+  deleteOtps: [],
   projects: [],
   projectMembers: [],
   endpoints: [],
@@ -90,6 +91,8 @@ async function ensureIndexes(db) {
     db.collection("users").createIndex({ email: 1 }, { unique: true, sparse: true }),
     db.collection("signup_otps").createIndex({ email: 1 }, { unique: true }),
     db.collection("signup_otps").createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }),
+    db.collection("delete_otps").createIndex({ userId: 1 }, { unique: true }),
+    db.collection("delete_otps").createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }),
     db.collection("projects").createIndex({ userId: 1, updatedAt: -1 }),
     db.collection("project_members").createIndex({ projectId: 1 }),
     db.collection("endpoints").createIndex({ projectId: 1, path: 1 }),
@@ -406,6 +409,94 @@ async function deleteSignupOtp(email) {
   }
   const db = await requireMongoDb();
   await db.collection("signup_otps").deleteOne({ email: normalized });
+}
+async function saveDeleteOtp(input) {
+  const email = input.email.trim().toLowerCase();
+  const now = /* @__PURE__ */ new Date();
+  if (useMemoryStore()) {
+    const idx = memoryStore.deleteOtps.findIndex(
+      (item) => item.userId === input.userId
+    );
+    const next = {
+      userId: input.userId,
+      email,
+      name: input.name.trim(),
+      otpHash: input.otpHash,
+      attempts: 0,
+      expiresAt: input.expiresAt,
+      createdAt: idx >= 0 ? memoryStore.deleteOtps[idx].createdAt : now,
+      updatedAt: now
+    };
+    if (idx >= 0) {
+      memoryStore.deleteOtps[idx] = next;
+    } else {
+      memoryStore.deleteOtps.push(next);
+    }
+    return;
+  }
+  const db = await requireMongoDb();
+  await db.collection("delete_otps").updateOne(
+    { userId: input.userId },
+    {
+      $set: {
+        userId: input.userId,
+        email,
+        name: input.name.trim(),
+        otpHash: input.otpHash,
+        attempts: 0,
+        expiresAt: input.expiresAt,
+        updatedAt: now
+      },
+      $setOnInsert: {
+        createdAt: now
+      }
+    },
+    { upsert: true }
+  );
+}
+async function getDeleteOtp(userId) {
+  if (useMemoryStore()) {
+    return memoryStore.deleteOtps.find((item) => item.userId === userId) ?? null;
+  }
+  const db = await requireMongoDb();
+  const doc = await db.collection("delete_otps").findOne({ userId });
+  if (!doc) return null;
+  return {
+    userId: doc.userId,
+    email: doc.email,
+    name: doc.name,
+    otpHash: doc.otpHash,
+    attempts: doc.attempts ?? 0,
+    expiresAt: new Date(doc.expiresAt),
+    createdAt: new Date(doc.createdAt),
+    updatedAt: new Date(doc.updatedAt)
+  };
+}
+async function incrementDeleteOtpAttempts(userId) {
+  if (useMemoryStore()) {
+    const item = memoryStore.deleteOtps.find((r) => r.userId === userId);
+    if (!item) return 0;
+    item.attempts += 1;
+    item.updatedAt = /* @__PURE__ */ new Date();
+    return item.attempts;
+  }
+  const db = await requireMongoDb();
+  const updated = await db.collection("delete_otps").findOneAndUpdate(
+    { userId },
+    { $inc: { attempts: 1 }, $set: { updatedAt: /* @__PURE__ */ new Date() } },
+    { returnDocument: "after" }
+  );
+  return updated?.attempts ?? 0;
+}
+async function deleteDeleteOtp(userId) {
+  if (useMemoryStore()) {
+    memoryStore.deleteOtps = memoryStore.deleteOtps.filter(
+      (item) => item.userId !== userId
+    );
+    return;
+  }
+  const db = await requireMongoDb();
+  await db.collection("delete_otps").deleteOne({ userId });
 }
 async function listProjectsByUser(userId) {
   if (useMemoryStore()) {
@@ -1373,15 +1464,19 @@ function buildOtpEmailContent(input) {
   const safeName = escapeHtml(input.name || "Developer");
   const safeCode = escapeHtml(input.code);
   const spacedDigits = safeCode.split("").join(" ");
-  const subject = `${input.code} is your APIForge verification code`;
+  const isDelete = input.purpose === "delete";
+  const subject = isDelete ? `${input.code} is your APIForge account deletion code` : `${input.code} is your APIForge verification code`;
+  const subtitle = isDelete ? "Confirm account deletion" : "Verify your email address";
+  const promptText = isDelete ? "Enter the 4-digit security code below to permanently delete your APIForge account and all saved projects:" : "Enter the 4-digit verification code below to confirm your APIForge account:";
+  const ignoreNote = isDelete ? "This code expires in 10 minutes. If you did not request account deletion, change your password right away." : "This code expires in 10 minutes. If you did not request an APIForge account, you can safely ignore this email.";
   const html = wrapEmailHtml({
-    subtitle: "Verify your email address",
+    subtitle,
     bodyHtml: `
       <p style="margin:0 0 12px;font-size:14px;line-height:1.6;color:#374151;">
         Hi ${safeName},
       </p>
       <p style="margin:0 0 20px;font-size:14px;line-height:1.6;color:#374151;">
-        Enter the 4-digit verification code below to confirm your APIForge account:
+        ${promptText}
       </p>
       <div style="padding:18px 20px;background:#f8fafc;border:1px solid #e5e7eb;border-radius:12px;text-align:center;">
         <span style="font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:32px;font-weight:700;letter-spacing:0.35em;color:#111827;">
@@ -1389,47 +1484,52 @@ function buildOtpEmailContent(input) {
         </span>
       </div>
       <p style="margin:20px 0 0;font-size:12px;line-height:1.6;color:#6b7280;">
-        This code expires in 10 minutes. If you did not request an APIForge account, you can safely ignore this email.
+        ${ignoreNote}
       </p>`
   });
   const text = [
     `Hi ${input.name || "Developer"},`,
     "",
-    `Your APIForge verification code is: ${input.code}`,
+    isDelete ? `Your APIForge account deletion verification code is: ${input.code}` : `Your APIForge verification code is: ${input.code}`,
     "",
     "This code expires in 10 minutes."
   ].join("\n");
   return { subject, html, text };
 }
-function buildAccountCreatedEmailContent(input) {
+function buildStatusEmailContent(input) {
   const safeName = escapeHtml(input.name || "Developer");
   const safeEmail = escapeHtml(input.email);
-  const subject = "Welcome to APIForge \u2014 your account has been created";
+  const isDeleted = input.kind === "deleted";
+  const subject = isDeleted ? "Your APIForge account has been deleted" : "Welcome to APIForge \u2014 your account has been created";
+  const subtitle = isDeleted ? "Account deletion confirmed" : "Account confirmation";
+  const badgeStyle = isDeleted ? "background:#fee2e2;color:#b91c1c;" : "background:#dcfce7;color:#15803d;";
+  const badgeText = isDeleted ? "Account permanently deleted" : "Verified &amp; active";
+  const headline = isDeleted ? `Your APIForge account (<strong style="color:#111827;">${safeEmail}</strong>) has been permanently deleted.` : `Your APIForge account (<strong style="color:#111827;">${safeEmail}</strong>) has been verified and created successfully.`;
+  const detailBox = isDeleted ? "All saved API projects, endpoints, JSON schemas, middleware policies, security scans, generated files, and audit logs linked to this account have been removed." : "You can now model REST endpoints and JSON schemas, run security scans, test mock routes, and export OpenAPI 3.0, FastAPI, or Express backends.";
+  const footer = isDeleted ? "Keep this email for your records. You can create a new account anytime if you return." : "Keep this email as confirmation of your registration. If you didn&apos;t create this account, please contact support right away.";
   const html = wrapEmailHtml({
-    subtitle: "Account confirmation",
+    subtitle,
     bodyHtml: `
-      <div style="display:inline-block;padding:4px 10px;margin-bottom:16px;border-radius:999px;background:#dcfce7;color:#15803d;font-size:12px;font-weight:600;">
-        Verified &amp; active
+      <div style="display:inline-block;padding:4px 10px;margin-bottom:16px;border-radius:999px;${badgeStyle}font-size:12px;font-weight:600;">
+        ${badgeText}
       </div>
       <p style="margin:0 0 12px;font-size:14px;line-height:1.6;color:#374151;">
         Hi ${safeName},
       </p>
       <p style="margin:0 0 16px;font-size:14px;line-height:1.6;color:#374151;">
-        Your APIForge account (<strong style="color:#111827;">${safeEmail}</strong>) has been verified and created successfully.
+        ${headline}
       </p>
       <div style="padding:14px 16px;background:#f8fafc;border:1px solid #e5e7eb;border-radius:10px;font-size:13px;line-height:1.6;color:#4b5563;">
-        You can now model REST endpoints and JSON schemas, run security scans, test mock routes, and export OpenAPI 3.0, FastAPI, or Express backends.
+        ${detailBox}
       </div>
       <p style="margin:20px 0 0;font-size:12px;line-height:1.6;color:#6b7280;">
-        Keep this email as confirmation of your registration. If you didn&apos;t create this account, please contact support right away.
+        ${footer}
       </p>`
   });
   const text = [
     `Hi ${input.name || "Developer"},`,
     "",
-    `Your APIForge account (${input.email}) has been verified and created successfully.`,
-    "",
-    "You can now sign in to model REST endpoints, schemas, security rules, and generate OpenAPI/FastAPI/Express backends."
+    isDeleted ? `Your APIForge account (${input.email}) and all associated project data have been permanently deleted.` : `Your APIForge account (${input.email}) has been verified and created successfully.`
   ].join("\n");
   return { subject, html, text };
 }
@@ -1508,6 +1608,25 @@ async function sendSignupOtpEmail(input) {
     return;
   }
   const content = buildOtpEmailContent({
+    purpose: "signup",
+    name: input.name,
+    code: input.code
+  });
+  await deliverEmail({ to: input.to, ...content });
+}
+async function sendDeleteAccountOtpEmail(input) {
+  if (isTestEnv2 && process.env.USE_LIVE_RESEND_IN_TESTS !== "true") {
+    testOutbox.push({
+      kind: "delete_otp",
+      to: input.to,
+      name: input.name,
+      code: input.code,
+      sentAt: /* @__PURE__ */ new Date()
+    });
+    return;
+  }
+  const content = buildOtpEmailContent({
+    purpose: "delete",
     name: input.name,
     code: input.code
   });
@@ -1523,7 +1642,25 @@ async function sendAccountCreatedEmail(input) {
     });
     return;
   }
-  const content = buildAccountCreatedEmailContent({
+  const content = buildStatusEmailContent({
+    kind: "welcome",
+    name: input.name,
+    email: input.to
+  });
+  await deliverEmail({ to: input.to, ...content });
+}
+async function sendAccountDeletedEmail(input) {
+  if (isTestEnv2 && process.env.USE_LIVE_RESEND_IN_TESTS !== "true") {
+    testOutbox.push({
+      kind: "deleted",
+      to: input.to,
+      name: input.name,
+      sentAt: /* @__PURE__ */ new Date()
+    });
+    return;
+  }
+  const content = buildStatusEmailContent({
+    kind: "deleted",
     name: input.name,
     email: input.to
   });
@@ -2664,6 +2801,106 @@ var appRouter = router({
       return await issueUserSession(ctx, user);
     }),
     logout: publicProcedure.mutation(({ ctx }) => {
+      const cookieOptions = getSessionCookieOptions(ctx.req);
+      ctx.res.clearCookie(COOKIE_NAME, { ...cookieOptions, maxAge: -1 });
+      return { success: true };
+    }),
+    requestDeleteOtp: protectedProcedure.mutation(async ({ ctx }) => {
+      await ensureDatabaseConnected();
+      const targetEmail = ctx.user.email?.trim().toLowerCase();
+      if (!targetEmail) {
+        throw new TRPCError3({
+          code: "BAD_REQUEST",
+          message: "No verified email address is linked to this account."
+        });
+      }
+      const code = String(crypto4.randomInt(0, 1e4)).padStart(4, "0");
+      const displayName = ctx.user.name || targetEmail;
+      await saveDeleteOtp({
+        userId: ctx.user.id,
+        email: targetEmail,
+        name: displayName,
+        otpHash: hashOtpCode(`delete:${ctx.user.id}`, code),
+        expiresAt: new Date(Date.now() + OTP_TTL_MS)
+      });
+      try {
+        await sendDeleteAccountOtpEmail({
+          to: targetEmail,
+          name: displayName,
+          code
+        });
+      } catch (err) {
+        await deleteDeleteOtp(ctx.user.id);
+        throw new TRPCError3({
+          code: "BAD_REQUEST",
+          message: err instanceof Error ? err.message : "Failed to deliver deletion verification code"
+        });
+      }
+      return {
+        sent: true,
+        email: targetEmail,
+        expiresInSeconds: Math.floor(OTP_TTL_MS / 1e3),
+        resendAfterSeconds: 60
+      };
+    }),
+    confirmDeleteAccount: protectedProcedure.input(
+      z2.object({
+        code: z2.string().trim().regex(/^\d{4}$/, "Enter the 4-digit verification code")
+      })
+    ).mutation(async ({ ctx, input }) => {
+      await ensureDatabaseConnected();
+      const record = await getDeleteOtp(ctx.user.id);
+      if (!record) {
+        throw new TRPCError3({
+          code: "BAD_REQUEST",
+          message: "Verification session expired or not found. Request a new code."
+        });
+      }
+      if (record.expiresAt.getTime() < Date.now()) {
+        await deleteDeleteOtp(ctx.user.id);
+        throw new TRPCError3({
+          code: "BAD_REQUEST",
+          message: "Verification code expired. Click Resend for a new code."
+        });
+      }
+      if (record.attempts >= MAX_OTP_ATTEMPTS) {
+        await deleteDeleteOtp(ctx.user.id);
+        throw new TRPCError3({
+          code: "TOO_MANY_REQUESTS",
+          message: "Too many incorrect attempts. Request a new code."
+        });
+      }
+      if (!verifyOtpHash(
+        `delete:${ctx.user.id}`,
+        input.code,
+        record.otpHash
+      )) {
+        const attempts = await incrementDeleteOtpAttempts(ctx.user.id);
+        const remaining = Math.max(0, MAX_OTP_ATTEMPTS - attempts);
+        throw new TRPCError3({
+          code: "BAD_REQUEST",
+          message: remaining > 0 ? `Invalid verification code (${remaining} attempts remaining)` : "Too many incorrect attempts. Request a new code."
+        });
+      }
+      const deleted = await deleteUserAccount(ctx.user.id);
+      await deleteDeleteOtp(ctx.user.id);
+      if (!deleted) {
+        throw new TRPCError3({
+          code: "NOT_FOUND",
+          message: "Account not found"
+        });
+      }
+      try {
+        await sendAccountDeletedEmail({
+          to: record.email,
+          name: record.name
+        });
+      } catch (mailErr) {
+        console.warn(
+          "[Email] Account deletion confirmation failed:",
+          mailErr
+        );
+      }
       const cookieOptions = getSessionCookieOptions(ctx.req);
       ctx.res.clearCookie(COOKIE_NAME, { ...cookieOptions, maxAge: -1 });
       return { success: true };

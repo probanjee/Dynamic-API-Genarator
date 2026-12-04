@@ -243,7 +243,7 @@ describe("APIForge MongoDB Backend Tests", () => {
     expect(loggedIn.user.id).toBe(verified.user.id);
   });
 
-  it("deletes an authenticated account along with its projects and clears session cookie", async () => {
+  it("requires 4-digit OTP confirmation to delete an account and sends deletion confirmation mail", async () => {
     const clearCalls: Array<{ name: string }> = [];
     const userCtx: TrpcContext = {
       user: null,
@@ -274,15 +274,27 @@ describe("APIForge MongoDB Backend Tests", () => {
     });
     expect(proj.id).toBeTruthy();
 
-    await expect(
-      authedCaller.auth.deleteAccount({ confirmation: "nope" })
-    ).rejects.toThrow("permanently delete your account");
+    const otpRes = await authedCaller.auth.requestDeleteOtp();
+    expect(otpRes.sent).toBe(true);
+    expect(otpRes.email).toBe("deleteme@apiforge.dev");
+    const otpMail = testOutbox.find(m => m.kind === "delete_otp");
+    expect(otpMail?.code).toMatch(/^\d{4}$/);
 
-    const delRes = await authedCaller.auth.deleteAccount({
-      confirmation: "DELETE",
+    const wrongCode = otpMail?.code === "0000" ? "1111" : "0000";
+    await expect(
+      authedCaller.auth.confirmDeleteAccount({ code: wrongCode })
+    ).rejects.toThrow("Invalid verification code");
+
+    const delRes = await authedCaller.auth.confirmDeleteAccount({
+      code: otpMail!.code!,
     });
     expect(delRes.success).toBe(true);
     expect(clearCalls.length).toBe(1);
+    expect(
+      testOutbox.some(
+        m => m.kind === "deleted" && m.to === "deleteme@apiforge.dev"
+      )
+    ).toBe(true);
 
     await expect(
       publicCaller.auth.login({

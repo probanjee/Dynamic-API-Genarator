@@ -12,7 +12,12 @@ import { COOKIE_NAME, ONE_YEAR_MS } from "../shared/const";
 import type { User } from "../shared/schema";
 import { ENV } from "./_core/env";
 import { getSessionCookieOptions } from "./_core/cookies";
-import { sendAccountCreatedEmail, sendSignupOtpEmail } from "./_core/email";
+import {
+  sendAccountCreatedEmail,
+  sendAccountDeletedEmail,
+  sendDeleteAccountOtpEmail,
+  sendSignupOtpEmail,
+} from "./_core/email";
 import { invokeLLM } from "./_core/llm";
 import { getConfiguredOAuthProviders } from "./_core/oauth";
 import { sdk } from "./_core/sdk";
@@ -275,6 +280,131 @@ export const appRouter = router({
       ctx.res.clearCookie(COOKIE_NAME, { ...cookieOptions, maxAge: -1 });
       return { success: true } as const;
     }),
+
+    requestDeleteOtp: protectedProcedure.mutation(async ({ ctx }) => {
+      await ensureDatabaseConnected();
+      const targetEmail = ctx.user.email?.trim().toLowerCase();
+      if (!targetEmail) {
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: "No verified email address is linked to this account.",
+        });
+      }
+
+      const code = String(crypto.randomInt(0, 10000)).padStart(4, "0");
+      const displayName = ctx.user.name || targetEmail;
+      await db.saveDeleteOtp({
+        userId: ctx.user.id,
+        email: targetEmail,
+        name: displayName,
+        otpHash: hashOtpCode(`delete:${ctx.user.id}`, code),
+        expiresAt: new Date(Date.now() + OTP_TTL_MS),
+      });
+
+      try {
+        await sendDeleteAccountOtpEmail({
+          to: targetEmail,
+          name: displayName,
+          code,
+        });
+      } catch (err) {
+        await db.deleteDeleteOtp(ctx.user.id);
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message:
+            err instanceof Error
+              ? err.message
+              : "Failed to deliver deletion verification code",
+        });
+      }
+
+      return {
+        sent: true as const,
+        email: targetEmail,
+        expiresInSeconds: Math.floor(OTP_TTL_MS / 1000),
+        resendAfterSeconds: 60,
+      };
+    }),
+
+    confirmDeleteAccount: protectedProcedure
+      .input(
+        z.object({
+          code: z
+            .string()
+            .trim()
+            .regex(/^\d{4}$/, "Enter the 4-digit verification code"),
+        })
+      )
+      .mutation(async ({ ctx, input }) => {
+        await ensureDatabaseConnected();
+        const record = await db.getDeleteOtp(ctx.user.id);
+        if (!record) {
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message:
+              "Verification session expired or not found. Request a new code.",
+          });
+        }
+
+        if (record.expiresAt.getTime() < Date.now()) {
+          await db.deleteDeleteOtp(ctx.user.id);
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message: "Verification code expired. Click Resend for a new code.",
+          });
+        }
+
+        if (record.attempts >= MAX_OTP_ATTEMPTS) {
+          await db.deleteDeleteOtp(ctx.user.id);
+          throw new TRPCError({
+            code: "TOO_MANY_REQUESTS",
+            message: "Too many incorrect attempts. Request a new code.",
+          });
+        }
+
+        if (
+          !verifyOtpHash(
+            `delete:${ctx.user.id}`,
+            input.code,
+            record.otpHash
+          )
+        ) {
+          const attempts = await db.incrementDeleteOtpAttempts(ctx.user.id);
+          const remaining = Math.max(0, MAX_OTP_ATTEMPTS - attempts);
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message:
+              remaining > 0
+                ? `Invalid verification code (${remaining} attempts remaining)`
+                : "Too many incorrect attempts. Request a new code.",
+          });
+        }
+
+        const deleted = await db.deleteUserAccount(ctx.user.id);
+        await db.deleteDeleteOtp(ctx.user.id);
+        if (!deleted) {
+          throw new TRPCError({
+            code: "NOT_FOUND",
+            message: "Account not found",
+          });
+        }
+
+        try {
+          await sendAccountDeletedEmail({
+            to: record.email,
+            name: record.name,
+          });
+        } catch (mailErr) {
+          console.warn(
+            "[Email] Account deletion confirmation failed:",
+            mailErr
+          );
+        }
+
+        const cookieOptions = getSessionCookieOptions(ctx.req);
+        ctx.res.clearCookie(COOKIE_NAME, { ...cookieOptions, maxAge: -1 });
+        return { success: true } as const;
+      }),
 
     deleteAccount: protectedProcedure
       .input(

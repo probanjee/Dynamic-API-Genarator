@@ -2,7 +2,7 @@ import nodemailer from "nodemailer";
 import { ENV } from "./env";
 
 interface SentEmailRecord {
-  kind: "otp" | "welcome";
+  kind: "otp" | "welcome" | "delete_otp" | "deleted";
   to: string;
   name: string;
   code?: string;
@@ -51,20 +51,37 @@ function wrapEmailHtml(input: { subtitle: string; bodyHtml: string }): string {
 </html>`.trim();
 }
 
-function buildOtpEmailContent(input: { name: string; code: string }) {
+function buildOtpEmailContent(input: {
+  purpose: "signup" | "delete";
+  name: string;
+  code: string;
+}) {
   const safeName = escapeHtml(input.name || "Developer");
   const safeCode = escapeHtml(input.code);
   const spacedDigits = safeCode.split("").join(" ");
+  const isDelete = input.purpose === "delete";
 
-  const subject = `${input.code} is your APIForge verification code`;
+  const subject = isDelete
+    ? `${input.code} is your APIForge account deletion code`
+    : `${input.code} is your APIForge verification code`;
+  const subtitle = isDelete
+    ? "Confirm account deletion"
+    : "Verify your email address";
+  const promptText = isDelete
+    ? "Enter the 4-digit security code below to permanently delete your APIForge account and all saved projects:"
+    : "Enter the 4-digit verification code below to confirm your APIForge account:";
+  const ignoreNote = isDelete
+    ? "This code expires in 10 minutes. If you did not request account deletion, change your password right away."
+    : "This code expires in 10 minutes. If you did not request an APIForge account, you can safely ignore this email.";
+
   const html = wrapEmailHtml({
-    subtitle: "Verify your email address",
+    subtitle,
     bodyHtml: `
       <p style="margin:0 0 12px;font-size:14px;line-height:1.6;color:#374151;">
         Hi ${safeName},
       </p>
       <p style="margin:0 0 20px;font-size:14px;line-height:1.6;color:#374151;">
-        Enter the 4-digit verification code below to confirm your APIForge account:
+        ${promptText}
       </p>
       <div style="padding:18px 20px;background:#f8fafc;border:1px solid #e5e7eb;border-radius:12px;text-align:center;">
         <span style="font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:32px;font-weight:700;letter-spacing:0.35em;color:#111827;">
@@ -72,14 +89,16 @@ function buildOtpEmailContent(input: { name: string; code: string }) {
         </span>
       </div>
       <p style="margin:20px 0 0;font-size:12px;line-height:1.6;color:#6b7280;">
-        This code expires in 10 minutes. If you did not request an APIForge account, you can safely ignore this email.
+        ${ignoreNote}
       </p>`,
   });
 
   const text = [
     `Hi ${input.name || "Developer"},`,
     "",
-    `Your APIForge verification code is: ${input.code}`,
+    isDelete
+      ? `Your APIForge account deletion verification code is: ${input.code}`
+      : `Your APIForge verification code is: ${input.code}`,
     "",
     "This code expires in 10 minutes.",
   ].join("\n");
@@ -87,40 +106,61 @@ function buildOtpEmailContent(input: { name: string; code: string }) {
   return { subject, html, text };
 }
 
-function buildAccountCreatedEmailContent(input: {
+function buildStatusEmailContent(input: {
+  kind: "welcome" | "deleted";
   name: string;
   email: string;
 }) {
   const safeName = escapeHtml(input.name || "Developer");
   const safeEmail = escapeHtml(input.email);
+  const isDeleted = input.kind === "deleted";
 
-  const subject = "Welcome to APIForge — your account has been created";
+  const subject = isDeleted
+    ? "Your APIForge account has been deleted"
+    : "Welcome to APIForge — your account has been created";
+  const subtitle = isDeleted
+    ? "Account deletion confirmed"
+    : "Account confirmation";
+  const badgeStyle = isDeleted
+    ? "background:#fee2e2;color:#b91c1c;"
+    : "background:#dcfce7;color:#15803d;";
+  const badgeText = isDeleted ? "Account permanently deleted" : "Verified &amp; active";
+  const headline = isDeleted
+    ? `Your APIForge account (<strong style="color:#111827;">${safeEmail}</strong>) has been permanently deleted.`
+    : `Your APIForge account (<strong style="color:#111827;">${safeEmail}</strong>) has been verified and created successfully.`;
+  const detailBox = isDeleted
+    ? "All saved API projects, endpoints, JSON schemas, middleware policies, security scans, generated files, and audit logs linked to this account have been removed."
+    : "You can now model REST endpoints and JSON schemas, run security scans, test mock routes, and export OpenAPI 3.0, FastAPI, or Express backends.";
+  const footer = isDeleted
+    ? "Keep this email for your records. You can create a new account anytime if you return."
+    : "Keep this email as confirmation of your registration. If you didn&apos;t create this account, please contact support right away.";
+
   const html = wrapEmailHtml({
-    subtitle: "Account confirmation",
+    subtitle,
     bodyHtml: `
-      <div style="display:inline-block;padding:4px 10px;margin-bottom:16px;border-radius:999px;background:#dcfce7;color:#15803d;font-size:12px;font-weight:600;">
-        Verified &amp; active
+      <div style="display:inline-block;padding:4px 10px;margin-bottom:16px;border-radius:999px;${badgeStyle}font-size:12px;font-weight:600;">
+        ${badgeText}
       </div>
       <p style="margin:0 0 12px;font-size:14px;line-height:1.6;color:#374151;">
         Hi ${safeName},
       </p>
       <p style="margin:0 0 16px;font-size:14px;line-height:1.6;color:#374151;">
-        Your APIForge account (<strong style="color:#111827;">${safeEmail}</strong>) has been verified and created successfully.
+        ${headline}
       </p>
       <div style="padding:14px 16px;background:#f8fafc;border:1px solid #e5e7eb;border-radius:10px;font-size:13px;line-height:1.6;color:#4b5563;">
-        You can now model REST endpoints and JSON schemas, run security scans, test mock routes, and export OpenAPI 3.0, FastAPI, or Express backends.
+        ${detailBox}
       </div>
       <p style="margin:20px 0 0;font-size:12px;line-height:1.6;color:#6b7280;">
-        Keep this email as confirmation of your registration. If you didn&apos;t create this account, please contact support right away.
+        ${footer}
       </p>`,
   });
 
   const text = [
     `Hi ${input.name || "Developer"},`,
     "",
-    `Your APIForge account (${input.email}) has been verified and created successfully.`,
-    "",
-    "You can now sign in to model REST endpoints, schemas, security rules, and generate OpenAPI/FastAPI/Express backends.",
+    isDeleted
+      ? `Your APIForge account (${input.email}) and all associated project data have been permanently deleted.`
+      : `Your APIForge account (${input.email}) has been verified and created successfully.`,
   ].join("\n");
 
   return { subject, html, text };
@@ -212,7 +252,7 @@ async function deliverEmail(input: {
   );
 }
 
-/** Sends a 4-digit account confirmation OTP email via Gmail SMTP or Resend fallback. */
+/** Sends a 4-digit signup verification OTP email via Gmail SMTP or Resend fallback. */
 export async function sendSignupOtpEmail(input: {
   to: string;
   name: string;
@@ -230,6 +270,32 @@ export async function sendSignupOtpEmail(input: {
   }
 
   const content = buildOtpEmailContent({
+    purpose: "signup",
+    name: input.name,
+    code: input.code,
+  });
+  await deliverEmail({ to: input.to, ...content });
+}
+
+/** Sends a 4-digit account deletion verification OTP email. */
+export async function sendDeleteAccountOtpEmail(input: {
+  to: string;
+  name: string;
+  code: string;
+}): Promise<void> {
+  if (isTestEnv && process.env.USE_LIVE_RESEND_IN_TESTS !== "true") {
+    testOutbox.push({
+      kind: "delete_otp",
+      to: input.to,
+      name: input.name,
+      code: input.code,
+      sentAt: new Date(),
+    });
+    return;
+  }
+
+  const content = buildOtpEmailContent({
+    purpose: "delete",
     name: input.name,
     code: input.code,
   });
@@ -251,7 +317,31 @@ export async function sendAccountCreatedEmail(input: {
     return;
   }
 
-  const content = buildAccountCreatedEmailContent({
+  const content = buildStatusEmailContent({
+    kind: "welcome",
+    name: input.name,
+    email: input.to,
+  });
+  await deliverEmail({ to: input.to, ...content });
+}
+
+/** Sends an account-deleted confirmation email once deletion succeeds. */
+export async function sendAccountDeletedEmail(input: {
+  to: string;
+  name: string;
+}): Promise<void> {
+  if (isTestEnv && process.env.USE_LIVE_RESEND_IN_TESTS !== "true") {
+    testOutbox.push({
+      kind: "deleted",
+      to: input.to,
+      name: input.name,
+      sentAt: new Date(),
+    });
+    return;
+  }
+
+  const content = buildStatusEmailContent({
+    kind: "deleted",
     name: input.name,
     email: input.to,
   });

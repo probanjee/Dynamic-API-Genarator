@@ -2,9 +2,16 @@ import React, { useState } from "react";
 import type { PublicUser } from "@shared/schema";
 import { trpc } from "@/lib/trpc";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { AlertTriangle, Loader2, Shield, Trash2, UserCheck } from "lucide-react";
 import { toast } from "sonner";
+import { OtpVerifyCard } from "../OtpVerifyCard";
 
 interface AccountTabProps {
   isDemo: boolean;
@@ -21,32 +28,31 @@ export function AccountTab({
   onExitDemoToAuth,
   onAccountDeleted,
 }: AccountTabProps) {
-  const [confirmation, setConfirmation] = useState("");
+  const [otpOpen, setOtpOpen] = useState(false);
+  const [otpTargetEmail, setOtpTargetEmail] = useState<string>("");
+  const [cooldownSeconds, setCooldownSeconds] = useState(60);
+
   const utils = trpc.useUtils();
 
-  const deleteAccountMut = trpc.auth.deleteAccount.useMutation({
-    onSuccess: async () => {
-      try {
-        sessionStorage.removeItem("auth-cookie");
-      } catch {
-        // ignore storage unavailability
-      }
-      utils.auth.me.setData(undefined, null);
-      await utils.invalidate();
-      toast.success("Account permanently deleted");
-      await onAccountDeleted();
-    },
+  const requestDeleteOtpMut = trpc.auth.requestDeleteOtp.useMutation({
     onError: err => {
-      toast.error(err.message || "Failed to delete account");
+      toast.error(err.message || "Could not send verification code");
     },
   });
 
-  const canDelete = confirmation.trim().toUpperCase() === "DELETE";
+  const confirmDeleteMut = trpc.auth.confirmDeleteAccount.useMutation();
 
-  const handleDelete = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!canDelete || deleteAccountMut.isPending) return;
-    deleteAccountMut.mutate({ confirmation: confirmation.trim() });
+  const handleStartDelete = async () => {
+    if (requestDeleteOtpMut.isPending) return;
+    try {
+      const res = await requestDeleteOtpMut.mutateAsync();
+      setOtpTargetEmail(res.email);
+      setCooldownSeconds(res.resendAfterSeconds);
+      setOtpOpen(true);
+      toast.success(`4-digit deletion code sent to ${res.email}`);
+    } catch {
+      // handled by mutation onError toast
+    }
   };
 
   if (isDemo) {
@@ -148,50 +154,83 @@ export function AccountTab({
               Delete account
             </h2>
             <p className="mt-1 text-xs leading-5 text-[#4b5565]">
-              Permanently deletes your APIForge account ({user?.email || "this account"}), along with all{" "}
+              Permanently deletes your APIForge account (
+              <span className="font-medium text-[#111827]">
+                {user?.email || "this account"}
+              </span>
+              ), along with all{" "}
               <span className="font-medium text-[#111827]">
                 {projectsCount}
               </span>{" "}
               saved API {projectsCount === 1 ? "project" : "projects"}, endpoints,
               JSON schemas, middleware rules, security scans, generated files, and
-              audit history. This action cannot be undone.
+              audit history. We&apos;ll send a 4-digit OTP code to confirm and email
+              you once deletion is complete.
             </p>
           </div>
         </div>
 
-        <form onSubmit={handleDelete} className="mt-5 space-y-4 border-t border-[#111827]/8 pt-5">
-          <div className="space-y-1.5">
-            <label
-              htmlFor="delete-account-confirm"
-              className="block text-xs font-medium text-[#4b5565]"
-            >
-              Type <span className="font-mono font-semibold text-[#b91c1c]">DELETE</span> to confirm
-            </label>
-            <Input
-              id="delete-account-confirm"
-              type="text"
-              autoComplete="off"
-              placeholder="DELETE"
-              value={confirmation}
-              onChange={e => setConfirmation(e.target.value)}
-              className="max-w-xs font-mono"
-            />
-          </div>
-
+        <div className="mt-5 border-t border-[#111827]/8 pt-5">
           <Button
-            type="submit"
+            type="button"
             variant="accent"
-            disabled={!canDelete || deleteAccountMut.isPending}
+            disabled={requestDeleteOtpMut.isPending}
+            onClick={() => void handleStartDelete()}
           >
-            {deleteAccountMut.isPending ? (
+            {requestDeleteOtpMut.isPending ? (
               <Loader2 className="h-4 w-4 animate-spin" strokeWidth={1.5} />
             ) : (
               <Trash2 className="h-4 w-4" strokeWidth={1.5} />
             )}
             <span>Delete account permanently</span>
           </Button>
-        </form>
+        </div>
       </div>
+
+      {/* OTP Deletion Confirmation Modal */}
+      <Dialog open={otpOpen} onOpenChange={setOtpOpen}>
+        <DialogContent className="max-w-md p-6">
+          <DialogHeader className="sr-only">
+            <DialogTitle>Confirm account deletion</DialogTitle>
+            <DialogDescription>
+              Enter the 4-digit security code sent to {otpTargetEmail}
+            </DialogDescription>
+          </DialogHeader>
+          <OtpVerifyCard
+            email={otpTargetEmail || user?.email || ""}
+            initialCooldownSeconds={cooldownSeconds}
+            backLabel="Cancel"
+            titleText="Confirm account deletion"
+            subtitlePrefix="Enter the 4-digit deletion code sent to"
+            verifiedTitle="Account Deleted"
+            verifiedSubtitle="Your account is permanently deleted. A confirmation email has been sent."
+            verifiedFooterText="Signing you out..."
+            verifyButtonLabel="Verify & Delete"
+            verifiedButtonLabel="Account Deleted"
+            onBack={() => setOtpOpen(false)}
+            onResendOtp={async () => {
+              const res = await requestDeleteOtpMut.mutateAsync();
+              setOtpTargetEmail(res.email);
+              toast.success(`New deletion code sent to ${res.email}`);
+            }}
+            onVerifyOtp={async otpCode => {
+              await confirmDeleteMut.mutateAsync({ code: otpCode });
+            }}
+            onVerifiedComplete={async () => {
+              try {
+                sessionStorage.removeItem("auth-cookie");
+              } catch {
+                // ignore storage unavailability
+              }
+              setOtpOpen(false);
+              utils.auth.me.setData(undefined, null);
+              await utils.invalidate();
+              toast.success("Account permanently deleted");
+              await onAccountDeleted();
+            }}
+          />
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

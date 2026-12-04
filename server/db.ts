@@ -44,9 +44,21 @@ export interface SignupOtpRecord {
   updatedAt: Date;
 }
 
+export interface DeleteOtpRecord {
+  userId: string;
+  email: string;
+  name: string;
+  otpHash: string;
+  attempts: number;
+  expiresAt: Date;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
 interface MemoryStore {
   users: User[];
   signupOtps: SignupOtpRecord[];
+  deleteOtps: DeleteOtpRecord[];
   projects: Project[];
   projectMembers: ProjectMember[];
   endpoints: Endpoint[];
@@ -60,6 +72,7 @@ interface MemoryStore {
 const memoryStore: MemoryStore = {
   users: [],
   signupOtps: [],
+  deleteOtps: [],
   projects: [],
   projectMembers: [],
   endpoints: [],
@@ -117,6 +130,7 @@ function useMemoryStore(): boolean {
 export function resetMemoryStoreForTests(): void {
   memoryStore.users = [];
   memoryStore.signupOtps = [];
+  memoryStore.deleteOtps = [];
   memoryStore.projects = [];
   memoryStore.projectMembers = [];
   memoryStore.endpoints = [];
@@ -137,6 +151,10 @@ async function ensureIndexes(db: Db): Promise<void> {
     db.collection("signup_otps").createIndex({ email: 1 }, { unique: true }),
     db
       .collection("signup_otps")
+      .createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }),
+    db.collection("delete_otps").createIndex({ userId: 1 }, { unique: true }),
+    db
+      .collection("delete_otps")
       .createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }),
     db
       .collection("projects")
@@ -539,6 +557,113 @@ export async function deleteSignupOtp(email: string): Promise<void> {
   }
   const db = await requireMongoDb();
   await db.collection("signup_otps").deleteOne({ email: normalized });
+}
+
+export async function saveDeleteOtp(input: {
+  userId: string;
+  email: string;
+  name: string;
+  otpHash: string;
+  expiresAt: Date;
+}): Promise<void> {
+  const email = input.email.trim().toLowerCase();
+  const now = new Date();
+  if (useMemoryStore()) {
+    const idx = memoryStore.deleteOtps.findIndex(
+      item => item.userId === input.userId
+    );
+    const next: DeleteOtpRecord = {
+      userId: input.userId,
+      email,
+      name: input.name.trim(),
+      otpHash: input.otpHash,
+      attempts: 0,
+      expiresAt: input.expiresAt,
+      createdAt: idx >= 0 ? memoryStore.deleteOtps[idx].createdAt : now,
+      updatedAt: now,
+    };
+    if (idx >= 0) {
+      memoryStore.deleteOtps[idx] = next;
+    } else {
+      memoryStore.deleteOtps.push(next);
+    }
+    return;
+  }
+
+  const db = await requireMongoDb();
+  await db.collection("delete_otps").updateOne(
+    { userId: input.userId },
+    {
+      $set: {
+        userId: input.userId,
+        email,
+        name: input.name.trim(),
+        otpHash: input.otpHash,
+        attempts: 0,
+        expiresAt: input.expiresAt,
+        updatedAt: now,
+      },
+      $setOnInsert: {
+        createdAt: now,
+      },
+    },
+    { upsert: true }
+  );
+}
+
+export async function getDeleteOtp(
+  userId: string
+): Promise<DeleteOtpRecord | null> {
+  if (useMemoryStore()) {
+    return memoryStore.deleteOtps.find(item => item.userId === userId) ?? null;
+  }
+  const db = await requireMongoDb();
+  const doc = await db
+    .collection<DeleteOtpRecord & { _id: ObjectId }>("delete_otps")
+    .findOne({ userId });
+  if (!doc) return null;
+  return {
+    userId: doc.userId,
+    email: doc.email,
+    name: doc.name,
+    otpHash: doc.otpHash,
+    attempts: doc.attempts ?? 0,
+    expiresAt: new Date(doc.expiresAt),
+    createdAt: new Date(doc.createdAt),
+    updatedAt: new Date(doc.updatedAt),
+  };
+}
+
+export async function incrementDeleteOtpAttempts(
+  userId: string
+): Promise<number> {
+  if (useMemoryStore()) {
+    const item = memoryStore.deleteOtps.find(r => r.userId === userId);
+    if (!item) return 0;
+    item.attempts += 1;
+    item.updatedAt = new Date();
+    return item.attempts;
+  }
+  const db = await requireMongoDb();
+  const updated = await db
+    .collection<DeleteOtpRecord>("delete_otps")
+    .findOneAndUpdate(
+      { userId },
+      { $inc: { attempts: 1 }, $set: { updatedAt: new Date() } },
+      { returnDocument: "after" }
+    );
+  return updated?.attempts ?? 0;
+}
+
+export async function deleteDeleteOtp(userId: string): Promise<void> {
+  if (useMemoryStore()) {
+    memoryStore.deleteOtps = memoryStore.deleteOtps.filter(
+      item => item.userId !== userId
+    );
+    return;
+  }
+  const db = await requireMongoDb();
+  await db.collection("delete_otps").deleteOne({ userId });
 }
 
 /* -------------------------------------------------------------------------- */

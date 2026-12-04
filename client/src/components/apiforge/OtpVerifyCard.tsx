@@ -15,6 +15,14 @@ type OtpPhase = "idle" | "verifying" | "converging" | "verified";
 interface OtpVerifyCardProps {
   email: string;
   initialCooldownSeconds?: number;
+  backLabel?: string;
+  titleText?: string;
+  subtitlePrefix?: string;
+  verifiedTitle?: string;
+  verifiedSubtitle?: string;
+  verifiedFooterText?: string;
+  verifyButtonLabel?: string;
+  verifiedButtonLabel?: string;
   onBack: () => void;
   onResendOtp: () => Promise<void>;
   onVerifyOtp: (code: string) => Promise<void>;
@@ -46,6 +54,14 @@ function formatCountdown(seconds: number): string {
 export function OtpVerifyCard({
   email,
   initialCooldownSeconds = 60,
+  backLabel = "Change email",
+  titleText = "Verify your email",
+  subtitlePrefix = "Enter the 4-digit security code sent to",
+  verifiedTitle = "Verified Successfully",
+  verifiedSubtitle = "Your account is confirmed. A confirmation email has been sent.",
+  verifiedFooterText = "Opening your workspace...",
+  verifyButtonLabel = "Verify & Proceed",
+  verifiedButtonLabel = "Verified & Secured",
   onBack,
   onResendOtp,
   onVerifyOtp,
@@ -229,7 +245,7 @@ export function OtpVerifyCard({
           className="mb-1 inline-flex items-center gap-1.5 self-start text-xs text-[#6b7487] transition-colors hover:text-[#111827]"
         >
           <ArrowLeft className="h-3.5 w-3.5" strokeWidth={1.5} />
-          <span>Change email</span>
+          <span>{backLabel}</span>
         </button>
       )}
 
@@ -282,10 +298,10 @@ export function OtpVerifyCard({
             className="mt-4"
           >
             <h2 className="text-lg font-semibold tracking-[-0.015em] text-[#111827]">
-              Verified Successfully
+              {verifiedTitle}
             </h2>
             <p className="mt-1 text-xs text-[#4b5565]">
-              Your account is confirmed. A confirmation email has been sent.
+              {verifiedSubtitle}
             </p>
           </motion.div>
         ) : (
@@ -298,10 +314,10 @@ export function OtpVerifyCard({
             className="mt-4"
           >
             <h2 className="text-lg font-semibold tracking-[-0.015em] text-[#111827]">
-              Verify your email
+              {titleText}
             </h2>
             <p className="mt-1 text-xs text-[#4b5565]">
-              Enter the 4-digit security code sent to{" "}
+              {subtitlePrefix}{" "}
               <span className="font-medium text-[#111827]">{email}</span>
             </p>
           </motion.div>
@@ -447,7 +463,7 @@ export function OtpVerifyCard({
       {/* Resend Timer */}
       <div className="mb-5 text-xs text-[#4b5565]">
         {phase === "verified" ? (
-          <span className="text-[#4b5565]">Opening your workspace...</span>
+          <span className="text-[#4b5565]">{verifiedFooterText}</span>
         ) : (
           <>
             <span>Didn&apos;t receive the code? </span>
@@ -484,7 +500,7 @@ export function OtpVerifyCard({
       >
         {phase === "idle" && (
           <>
-            <span>Verify &amp; Proceed</span>
+            <span>{verifyButtonLabel}</span>
             <ArrowRight className="h-4 w-4" strokeWidth={1.75} />
           </>
         )}
@@ -497,7 +513,7 @@ export function OtpVerifyCard({
         {phase === "verified" && (
           <>
             <ShieldCheck className="h-4 w-4" strokeWidth={1.75} />
-            <span>Verified &amp; Secured</span>
+            <span>{verifiedButtonLabel}</span>
           </>
         )}
       </Button>
