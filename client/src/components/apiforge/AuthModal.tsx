@@ -23,6 +23,25 @@ function persistSessionCookie(sessionToken?: string) {
   }
 }
 
+function formatAuthError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err ?? "");
+  const trimmed = raw.trim();
+  if (trimmed.startsWith("[")) {
+    try {
+      const parsed = JSON.parse(trimmed) as Array<{ message?: string }>;
+      const messages = parsed
+        .map(item => item?.message?.trim())
+        .filter((msg): msg is string => Boolean(msg));
+      if (messages.length > 0) {
+        return messages[0];
+      }
+    } catch {
+      // fall back to raw message
+    }
+  }
+  return trimmed || "Authentication request failed";
+}
+
 interface AuthModalProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -112,11 +131,11 @@ export function AuthModal({
       onOpenChange(false);
       await onSuccessAuth(res.sessionToken);
     },
-    onError: err => toast.error(err.message),
+    onError: err => toast.error(formatAuthError(err)),
   });
 
   const requestOtpMutation = trpc.auth.requestSignupOtp.useMutation({
-    onError: err => toast.error(err.message),
+    onError: err => toast.error(formatAuthError(err)),
   });
 
   const verifyOtpMutation = trpc.auth.verifySignupOtp.useMutation();
@@ -126,9 +145,13 @@ export function AuthModal({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const trimmedEmail = email.trim();
+    const trimmedEmail = email.replace(/[\u200B-\u200D\uFEFF]/g, "").trim();
     if (!trimmedEmail || !password) {
       toast.error("Enter email and password");
+      return;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(trimmedEmail)) {
+      toast.error("Valid email is required (e.g. name@gmail.com)");
       return;
     }
     if (mode === "register") {
@@ -214,20 +237,28 @@ export function AuthModal({
                 setStep("form");
               }}
               onResendOtp={async () => {
-                const res = await requestOtpMutation.mutateAsync({
-                  name: pendingSignup.name,
-                  email: pendingSignup.email,
-                  password: pendingSignup.password,
-                });
-                toast.success(`New code sent to ${res.email}`);
+                try {
+                  const res = await requestOtpMutation.mutateAsync({
+                    name: pendingSignup.name,
+                    email: pendingSignup.email,
+                    password: pendingSignup.password,
+                  });
+                  toast.success(`New code sent to ${res.email}`);
+                } catch (err) {
+                  throw new Error(formatAuthError(err));
+                }
               }}
               onVerifyOtp={async otpCode => {
-                const res = await verifyOtpMutation.mutateAsync({
-                  email: pendingSignup.email,
-                  code: otpCode,
-                });
-                persistSessionCookie(res.sessionToken);
-                verifiedTokenRef.current = res.sessionToken;
+                try {
+                  const res = await verifyOtpMutation.mutateAsync({
+                    email: pendingSignup.email,
+                    code: otpCode,
+                  });
+                  persistSessionCookie(res.sessionToken);
+                  verifiedTokenRef.current = res.sessionToken;
+                } catch (err) {
+                  throw new Error(formatAuthError(err));
+                }
               }}
               onVerifiedComplete={async () => {
                 const token = verifiedTokenRef.current;
