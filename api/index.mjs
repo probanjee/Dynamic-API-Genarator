@@ -493,6 +493,43 @@ async function updateProject(id, userId, patch) {
   );
   return res.matchedCount > 0;
 }
+function cascadeDeleteProjectsInMemory(projectIds) {
+  if (projectIds.size === 0) return;
+  memoryStore.endpoints = memoryStore.endpoints.filter(
+    (e) => !projectIds.has(e.projectId)
+  );
+  memoryStore.schemas = memoryStore.schemas.filter(
+    (s) => !projectIds.has(s.projectId)
+  );
+  memoryStore.middlewareConfigs = memoryStore.middlewareConfigs.filter(
+    (m) => !projectIds.has(m.projectId)
+  );
+  memoryStore.securityScans = memoryStore.securityScans.filter(
+    (s) => !projectIds.has(s.projectId)
+  );
+  memoryStore.generatedArtifacts = memoryStore.generatedArtifacts.filter(
+    (a) => !projectIds.has(a.projectId)
+  );
+  memoryStore.projectMembers = memoryStore.projectMembers.filter(
+    (m) => !projectIds.has(m.projectId)
+  );
+  memoryStore.auditLogs = memoryStore.auditLogs.filter(
+    (l) => !(l.projectId && projectIds.has(l.projectId))
+  );
+}
+async function cascadeDeleteProjectsMongo(db, projectIds) {
+  if (projectIds.length === 0) return;
+  const filter = { projectId: { $in: projectIds } };
+  await Promise.all([
+    db.collection("endpoints").deleteMany(filter),
+    db.collection("schemas").deleteMany(filter),
+    db.collection("middleware_configs").deleteMany(filter),
+    db.collection("security_scans").deleteMany(filter),
+    db.collection("generated_artifacts").deleteMany(filter),
+    db.collection("project_members").deleteMany(filter),
+    db.collection("audit_logs").deleteMany(filter)
+  ]);
+}
 async function deleteProject(id, userId) {
   if (useMemoryStore()) {
     const before = memoryStore.projects.length;
@@ -500,20 +537,7 @@ async function deleteProject(id, userId) {
       (p) => !(p.id === id && p.userId === userId)
     );
     if (memoryStore.projects.length === before) return false;
-    memoryStore.endpoints = memoryStore.endpoints.filter((e) => e.projectId !== id);
-    memoryStore.schemas = memoryStore.schemas.filter((s) => s.projectId !== id);
-    memoryStore.middlewareConfigs = memoryStore.middlewareConfigs.filter(
-      (m) => m.projectId !== id
-    );
-    memoryStore.securityScans = memoryStore.securityScans.filter(
-      (s) => s.projectId !== id
-    );
-    memoryStore.generatedArtifacts = memoryStore.generatedArtifacts.filter(
-      (a) => a.projectId !== id
-    );
-    memoryStore.projectMembers = memoryStore.projectMembers.filter(
-      (m) => m.projectId !== id
-    );
+    cascadeDeleteProjectsInMemory(/* @__PURE__ */ new Set([id]));
     return true;
   }
   const oid = toObjectId(id);
@@ -524,15 +548,50 @@ async function deleteProject(id, userId) {
     userId
   });
   if (res.deletedCount === 0) return false;
-  await Promise.all([
-    db.collection("endpoints").deleteMany({ projectId: id }),
-    db.collection("schemas").deleteMany({ projectId: id }),
-    db.collection("middleware_configs").deleteMany({ projectId: id }),
-    db.collection("security_scans").deleteMany({ projectId: id }),
-    db.collection("generated_artifacts").deleteMany({ projectId: id }),
-    db.collection("project_members").deleteMany({ projectId: id })
-  ]);
+  await cascadeDeleteProjectsMongo(db, [id]);
   return true;
+}
+async function deleteUserAccount(userId) {
+  if (useMemoryStore()) {
+    const targetUser2 = memoryStore.users.find((u) => u.id === userId);
+    if (!targetUser2) return false;
+    const ownedIds = new Set(
+      memoryStore.projects.filter((p) => p.userId === userId).map((p) => p.id)
+    );
+    memoryStore.projects = memoryStore.projects.filter(
+      (p) => p.userId !== userId
+    );
+    cascadeDeleteProjectsInMemory(ownedIds);
+    memoryStore.auditLogs = memoryStore.auditLogs.filter(
+      (l) => l.userId !== userId
+    );
+    if (targetUser2.email) {
+      const normalized = targetUser2.email.trim().toLowerCase();
+      memoryStore.signupOtps = memoryStore.signupOtps.filter(
+        (o) => o.email !== normalized
+      );
+    }
+    memoryStore.users = memoryStore.users.filter((u) => u.id !== userId);
+    return true;
+  }
+  const oid = toObjectId(userId);
+  if (!oid) return false;
+  const db = await requireMongoDb();
+  const usersCol = col(db, "users");
+  const targetUser = await usersCol.findOne({ _id: oid });
+  if (!targetUser) return false;
+  const ownedProjects = await col(db, "projects").find({ userId }, { projection: { _id: 1 } }).toArray();
+  const projectIds = ownedProjects.map((p) => p._id.toHexString());
+  await cascadeDeleteProjectsMongo(db, projectIds);
+  await Promise.all([
+    col(db, "projects").deleteMany({ userId }),
+    db.collection("audit_logs").deleteMany({ userId })
+  ]);
+  if (targetUser.email) {
+    await db.collection("signup_otps").deleteOne({ email: targetUser.email.trim().toLowerCase() });
+  }
+  const delRes = await usersCol.deleteOne({ _id: oid });
+  return delRes.deletedCount > 0;
 }
 async function listProjectMembers(projectId) {
   if (useMemoryStore()) {
@@ -2605,6 +2664,26 @@ var appRouter = router({
       return await issueUserSession(ctx, user);
     }),
     logout: publicProcedure.mutation(({ ctx }) => {
+      const cookieOptions = getSessionCookieOptions(ctx.req);
+      ctx.res.clearCookie(COOKIE_NAME, { ...cookieOptions, maxAge: -1 });
+      return { success: true };
+    }),
+    deleteAccount: protectedProcedure.input(
+      z2.object({
+        confirmation: z2.string().trim().refine(
+          (val) => val.toUpperCase() === "DELETE",
+          'Type "DELETE" to permanently delete your account'
+        )
+      })
+    ).mutation(async ({ ctx }) => {
+      await ensureDatabaseConnected();
+      const deleted = await deleteUserAccount(ctx.user.id);
+      if (!deleted) {
+        throw new TRPCError3({
+          code: "NOT_FOUND",
+          message: "Account not found"
+        });
+      }
       const cookieOptions = getSessionCookieOptions(ctx.req);
       ctx.res.clearCookie(COOKIE_NAME, { ...cookieOptions, maxAge: -1 });
       return { success: true };
