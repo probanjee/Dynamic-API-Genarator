@@ -242,4 +242,53 @@ describe("APIForge MongoDB Backend Tests", () => {
     });
     expect(loggedIn.user.id).toBe(verified.user.id);
   });
+
+  it("deletes an authenticated account along with its projects and clears session cookie", async () => {
+    const clearCalls: Array<{ name: string }> = [];
+    const userCtx: TrpcContext = {
+      user: null,
+      req: { protocol: "https", headers: {} } as TrpcContext["req"],
+      res: {
+        cookie: () => {},
+        clearCookie: (name: string) => {
+          clearCalls.push({ name });
+        },
+      } as unknown as TrpcContext["res"],
+    };
+
+    const publicCaller = appRouter.createCaller(userCtx);
+    const created = await publicCaller.auth.register({
+      name: "Delete Me",
+      email: "deleteme@apiforge.dev",
+      password: "strong-password-123",
+    });
+
+    const authedCtx: TrpcContext = {
+      ...userCtx,
+      user: created.user,
+    };
+    const authedCaller = appRouter.createCaller(authedCtx);
+    const proj = await authedCaller.projects.create({
+      name: "Temp API",
+      version: "1.0.0",
+    });
+    expect(proj.id).toBeTruthy();
+
+    await expect(
+      authedCaller.auth.deleteAccount({ confirmation: "nope" })
+    ).rejects.toThrow("permanently delete your account");
+
+    const delRes = await authedCaller.auth.deleteAccount({
+      confirmation: "DELETE",
+    });
+    expect(delRes.success).toBe(true);
+    expect(clearCalls.length).toBe(1);
+
+    await expect(
+      publicCaller.auth.login({
+        email: "deleteme@apiforge.dev",
+        password: "strong-password-123",
+      })
+    ).rejects.toThrow("Invalid email or password");
+  });
 });

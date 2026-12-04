@@ -275,6 +275,32 @@ export const appRouter = router({
       ctx.res.clearCookie(COOKIE_NAME, { ...cookieOptions, maxAge: -1 });
       return { success: true } as const;
     }),
+
+    deleteAccount: protectedProcedure
+      .input(
+        z.object({
+          confirmation: z
+            .string()
+            .trim()
+            .refine(
+              val => val.toUpperCase() === "DELETE",
+              'Type "DELETE" to permanently delete your account'
+            ),
+        })
+      )
+      .mutation(async ({ ctx }) => {
+        await ensureDatabaseConnected();
+        const deleted = await db.deleteUserAccount(ctx.user.id);
+        if (!deleted) {
+          throw new TRPCError({
+            code: "NOT_FOUND",
+            message: "Account not found",
+          });
+        }
+        const cookieOptions = getSessionCookieOptions(ctx.req);
+        ctx.res.clearCookie(COOKIE_NAME, { ...cookieOptions, maxAge: -1 });
+        return { success: true } as const;
+      }),
   }),
 
   projects: router({

@@ -20,7 +20,8 @@ export type WorkspaceSection =
   | "code"
   | "mock"
   | "team"
-  | "assistant";
+  | "assistant"
+  | "account";
 
 export interface WorkspaceActions {
   saveEndpoint: (input: {

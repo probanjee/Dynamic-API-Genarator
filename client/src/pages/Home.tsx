@@ -196,6 +196,10 @@ export default function Home() {
               setIsDemo(false);
               await logout();
             }}
+            onAccountDeleted={async () => {
+              setIsDemo(false);
+              await refresh();
+            }}
             onExitDemoToAuth={() => openAuth("login")}
           />
         </Suspense>

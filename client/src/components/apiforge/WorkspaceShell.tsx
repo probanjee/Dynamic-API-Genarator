@@ -32,6 +32,7 @@ import {
   SlidersHorizontal,
   Terminal,
   Trash2,
+  UserCog,
   Users,
   X,
 } from "lucide-react";
@@ -43,6 +44,7 @@ import type {
   WorkspaceData,
   WorkspaceSection,
 } from "./WorkspaceTypes";
+import { AccountTab } from "./tabs/AccountTab";
 import {
   EndpointsTab,
   OverviewTab,
@@ -63,6 +65,7 @@ interface WorkspaceShellProps {
   isDemo: boolean;
   user: PublicUser | null;
   onLogout: () => Promise<void> | void;
+  onAccountDeleted: () => Promise<void> | void;
   onExitDemoToAuth: () => void;
 }
 
@@ -80,12 +83,14 @@ const NAV_ITEMS: Array<{
   { id: "mock", label: "Mock sandbox", icon: Play },
   { id: "team", label: "Team", icon: Users },
   { id: "assistant", label: "Assistant", icon: Terminal },
+  { id: "account", label: "Account", icon: UserCog },
 ];
 
 export function WorkspaceShell({
   isDemo,
   user,
   onLogout,
+  onAccountDeleted,
   onExitDemoToAuth,
 }: WorkspaceShellProps) {
   const [section, setSection] = useState<WorkspaceSection>("overview");
@@ -925,15 +930,23 @@ export function WorkspaceShell({
 
       {/* Sidebar Footer */}
       <div className="border-t border-[#111827]/8 pt-4">
-        <div className="flex items-center justify-between px-1">
-          <div className="min-w-0">
+        <div className="flex items-center justify-between gap-2 px-1">
+          <button
+            type="button"
+            onClick={() => {
+              setSection("account");
+              setMobileNavOpen(false);
+            }}
+            title="Account settings & delete account"
+            className="min-w-0 flex-1 rounded-md px-1 py-0.5 text-left transition-colors hover:bg-[#e6eaf0]"
+          >
             <p className="truncate text-xs font-medium text-[#111827]">
               {isDemo ? "Demo Architect" : user?.name || "Architect"}
             </p>
             <p className="truncate text-xs text-[#6b7487]">
               {isDemo ? "demo@apiforge.dev" : user?.email || ""}
             </p>
-          </div>
+          </button>
           {isDemo ? (
             <Button
               variant="ghost"
@@ -994,13 +1007,15 @@ export function WorkspaceShell({
             </button>
             <div className="flex min-w-0 items-center gap-2 text-sm">
               <span className="truncate font-medium text-[#111827]">
-                {activeProject?.name ?? "Projects"}
+                {section === "account"
+                  ? "Settings"
+                  : activeProject?.name ?? "Projects"}
               </span>
               <span className="text-[#6b7487]">/</span>
               <span className="truncate text-[#4b5565]">
                 {activeNavItem?.label ?? "Overview"}
               </span>
-              {activeProject && (
+              {section !== "account" && activeProject && (
                 <kbd className="hidden rounded-md border border-[#111827]/10 bg-[#f5f7fa] px-2 py-0.5 font-mono text-xs text-[#4b5565] tabular-nums sm:inline">
                   v{activeProject.version}
                 </kbd>
@@ -1009,7 +1024,7 @@ export function WorkspaceShell({
           </div>
 
           <div className="flex items-center gap-2">
-            {activeProject && (
+            {section !== "account" && activeProject && (
               <>
                 <span className="hidden font-mono text-xs text-[#6b7487] md:inline">
                   {activeProject.baseUrl}
@@ -1030,7 +1045,15 @@ export function WorkspaceShell({
 
         {/* Active Workspace Pane */}
         <main className="mx-auto w-full max-w-[1440px] flex-1 p-6 lg:p-8">
-          {!isDemo && projectsQuery.isLoading ? (
+          {section === "account" ? (
+            <AccountTab
+              isDemo={isDemo}
+              user={user}
+              projectsCount={projects.length}
+              onExitDemoToAuth={onExitDemoToAuth}
+              onAccountDeleted={onAccountDeleted}
+            />
+          ) : !isDemo && projectsQuery.isLoading ? (
             <OverviewSkeleton />
           ) : !workspaceData ? (
             <div className="rounded-2xl border border-dashed border-[#111827]/15 bg-white p-12 text-center">
