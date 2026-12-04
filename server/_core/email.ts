@@ -1,3 +1,4 @@
+import nodemailer from "nodemailer";
 import { ENV } from "./env";
 
 interface SentOtpRecord {
@@ -25,32 +26,15 @@ function escapeHtml(value: string): string {
     .replace(/'/g, "&#39;");
 }
 
-/** Sends a 4-digit account confirmation OTP email via Resend. */
-export async function sendSignupOtpEmail(input: {
-  to: string;
+function buildOtpEmailContent(input: {
   name: string;
   code: string;
-}): Promise<void> {
-  if (isTestEnv && process.env.USE_LIVE_RESEND_IN_TESTS !== "true") {
-    testOutbox.push({
-      to: input.to,
-      name: input.name,
-      code: input.code,
-      sentAt: new Date(),
-    });
-    return;
-  }
-
-  if (!ENV.resendApiKey) {
-    throw new Error(
-      "Email verification requires RESEND_API_KEY in environment variables."
-    );
-  }
-
+}) {
   const safeName = escapeHtml(input.name || "Developer");
   const safeCode = escapeHtml(input.code);
   const spacedDigits = safeCode.split("").join(" ");
 
+  const subject = `${input.code} is your APIForge verification code`;
   const html = `
 <!DOCTYPE html>
 <html>
@@ -92,6 +76,41 @@ export async function sendSignupOtpEmail(input: {
     "This code expires in 10 minutes.",
   ].join("\n");
 
+  return { subject, html, text };
+}
+
+async function sendViaSmtp(input: {
+  to: string;
+  subject: string;
+  html: string;
+  text: string;
+}): Promise<void> {
+  const transporter = nodemailer.createTransport({
+    host: ENV.smtpHost,
+    port: ENV.smtpPort,
+    secure: ENV.smtpPort === 465,
+    auth: {
+      user: ENV.smtpUser.trim(),
+      pass: ENV.smtpPass.replace(/\s+/g, ""),
+    },
+  });
+
+  const from = ENV.smtpFrom.trim() || `APIForge <${ENV.smtpUser.trim()}>`;
+  await transporter.sendMail({
+    from,
+    to: input.to,
+    subject: input.subject,
+    html: input.html,
+    text: input.text,
+  });
+}
+
+async function sendViaResend(input: {
+  to: string;
+  subject: string;
+  html: string;
+  text: string;
+}): Promise<void> {
   const response = await fetch("https://api.resend.com/emails", {
     method: "POST",
     headers: {
@@ -101,9 +120,9 @@ export async function sendSignupOtpEmail(input: {
     body: JSON.stringify({
       from: ENV.resendFromEmail,
       to: [input.to],
-      subject: `${input.code} is your APIForge verification code`,
-      html,
-      text,
+      subject: input.subject,
+      html: input.html,
+      text: input.text,
     }),
   });
 
@@ -118,4 +137,51 @@ export async function sendSignupOtpEmail(input: {
     }
     throw new Error(`Could not deliver verification email: ${detail}`);
   }
+}
+
+/** Sends a 4-digit account confirmation OTP email via Gmail SMTP or Resend fallback. */
+export async function sendSignupOtpEmail(input: {
+  to: string;
+  name: string;
+  code: string;
+}): Promise<void> {
+  if (isTestEnv && process.env.USE_LIVE_RESEND_IN_TESTS !== "true") {
+    testOutbox.push({
+      to: input.to,
+      name: input.name,
+      code: input.code,
+      sentAt: new Date(),
+    });
+    return;
+  }
+
+  const content = buildOtpEmailContent({
+    name: input.name,
+    code: input.code,
+  });
+
+  if (ENV.smtpUser.trim() && ENV.smtpPass.trim()) {
+    try {
+      await sendViaSmtp({
+        to: input.to,
+        ...content,
+      });
+      return;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "SMTP delivery failed";
+      throw new Error(`Could not deliver verification email via SMTP: ${msg}`);
+    }
+  }
+
+  if (ENV.resendApiKey.trim()) {
+    await sendViaResend({
+      to: input.to,
+      ...content,
+    });
+    return;
+  }
+
+  throw new Error(
+    "Email verification requires SMTP_USER and SMTP_PASS (Gmail App Password) or RESEND_API_KEY in environment variables."
+  );
 }
