@@ -12,7 +12,7 @@ import { COOKIE_NAME, ONE_YEAR_MS } from "../shared/const";
 import type { User } from "../shared/schema";
 import { ENV } from "./_core/env";
 import { getSessionCookieOptions } from "./_core/cookies";
-import { sendSignupOtpEmail } from "./_core/email";
+import { sendAccountCreatedEmail, sendSignupOtpEmail } from "./_core/email";
 import { invokeLLM } from "./_core/llm";
 import { getConfiguredOAuthProviders } from "./_core/oauth";
 import { sdk } from "./_core/sdk";
@@ -203,6 +203,14 @@ export const appRouter = router({
             passwordHash: record.passwordHash,
           });
           await db.deleteSignupOtp(email);
+          try {
+            await sendAccountCreatedEmail({
+              to: user.email || email,
+              name: user.name || record.name,
+            });
+          } catch (mailErr) {
+            console.warn("[Email] Account creation confirmation failed:", mailErr);
+          }
           return await issueUserSession(ctx, user);
         } catch (err) {
           throw new TRPCError({

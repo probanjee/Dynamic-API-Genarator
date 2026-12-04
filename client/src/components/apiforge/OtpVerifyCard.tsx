@@ -218,12 +218,15 @@ export function OtpVerifyCard({
   };
 
   return (
-    <form onSubmit={submitOtp} className="relative flex flex-col items-center py-2 text-center">
+    <form
+      onSubmit={submitOtp}
+      className="relative flex flex-col items-center text-center"
+    >
       {phase === "idle" && (
         <button
           type="button"
           onClick={onBack}
-          className="mb-1 inline-flex items-center gap-1.5 self-start text-xs text-[#8f96a8] transition-colors hover:text-white"
+          className="mb-1 inline-flex items-center gap-1.5 self-start text-xs text-[#6b7487] transition-colors hover:text-[#111827]"
         >
           <ArrowLeft className="h-3.5 w-3.5" strokeWidth={1.5} />
           <span>Change email</span>
@@ -236,10 +239,10 @@ export function OtpVerifyCard({
           scale: phase === "verified" ? [0.9, 1.08, 1] : 1,
         }}
         transition={{ duration: 0.35, ease: [0.22, 1, 0.36, 1] }}
-        className={`mt-2 flex h-12 w-12 items-center justify-center rounded-full border transition-colors duration-300 ${
+        className={`mt-2 flex h-12 w-12 items-center justify-center rounded-xl border transition-colors duration-300 ${
           phase === "verified"
-            ? "border-[#22c55e]/40 bg-[#22c55e]/12 text-[#22c55e]"
-            : "border-[#eab308]/30 bg-[#eab308]/10 text-[#eab308]"
+            ? "border-[#16a34a]/25 bg-[#16a34a]/10 text-[#16a34a]"
+            : "border-[#dc2626]/20 bg-[#dc2626]/8 text-[#dc2626]"
         }`}
       >
         <AnimatePresence mode="wait">
@@ -278,11 +281,11 @@ export function OtpVerifyCard({
             transition={{ duration: 0.25 }}
             className="mt-4"
           >
-            <h2 className="text-xl font-semibold tracking-tight text-white">
+            <h2 className="text-lg font-semibold tracking-[-0.015em] text-[#111827]">
               Verified Successfully
             </h2>
-            <p className="mt-1.5 text-xs text-[#9ca3af]">
-              Your security verification code has been confirmed.
+            <p className="mt-1 text-xs text-[#4b5565]">
+              Your account is confirmed. A confirmation email has been sent.
             </p>
           </motion.div>
         ) : (
@@ -294,12 +297,12 @@ export function OtpVerifyCard({
             transition={{ duration: 0.2 }}
             className="mt-4"
           >
-            <h2 className="text-xl font-semibold tracking-tight text-white">
-              Verify OTP
+            <h2 className="text-lg font-semibold tracking-[-0.015em] text-[#111827]">
+              Verify your email
             </h2>
-            <p className="mt-1.5 text-xs text-[#9ca3af]">
+            <p className="mt-1 text-xs text-[#4b5565]">
               Enter the 4-digit security code sent to{" "}
-              <span className="font-medium text-[#e5e7eb]">{email}</span>
+              <span className="font-medium text-[#111827]">{email}</span>
             </p>
           </motion.div>
         )}
@@ -308,17 +311,17 @@ export function OtpVerifyCard({
       {/* 4-Digit Animated OTP Stage */}
       <motion.div
         key={`shake-${shakeCount}`}
-        animate={shakeCount > 0 && phase === "idle" ? { x: [0, -7, 7, -5, 5, 0] } : { x: 0 }}
+        animate={
+          shakeCount > 0 && phase === "idle"
+            ? { x: [0, -7, 7, -5, 5, 0] }
+            : { x: 0 }
+        }
         transition={{ duration: 0.35 }}
         className="relative my-5 flex h-28 w-full max-w-[280px] items-center justify-center"
       >
         {/* Orbital Container */}
         <motion.div
-          animate={
-            phase === "verifying"
-              ? { rotate: 360 }
-              : { rotate: 0 }
-          }
+          animate={phase === "verifying" ? { rotate: 360 } : { rotate: 0 }}
           transition={
             phase === "verifying"
               ? { duration: 1.05, repeat: Infinity, ease: "linear" }
@@ -355,9 +358,7 @@ export function OtpVerifyCard({
               >
                 <motion.div
                   animate={
-                    phase === "verifying"
-                      ? { rotate: -360 }
-                      : { rotate: 0 }
+                    phase === "verifying" ? { rotate: -360 } : { rotate: 0 }
                   }
                   transition={
                     phase === "verifying"
@@ -381,12 +382,12 @@ export function OtpVerifyCard({
                     onChange={e => handleDigitChange(idx, e.target.value)}
                     onKeyDown={e => handleKeyDown(idx, e)}
                     onPaste={handlePaste}
-                    className={`h-14 w-12 rounded-xl border bg-white/[0.04] text-center font-mono text-xl font-semibold text-white caret-[#eab308] outline-none transition-all duration-150 tabular-nums ${
+                    className={`h-14 w-12 rounded-xl border bg-[#f8fafc] text-center font-mono text-xl font-semibold text-[#111827] caret-[#dc2626] shadow-[0_1px_2px_rgba(17,24,39,0.04)] outline-none transition-all duration-150 tabular-nums ${
                       focusedIndex === idx && phase === "idle"
-                        ? "border-[#eab308] bg-white/[0.07] ring-2 ring-[#eab308]/25"
+                        ? "border-[#dc2626] bg-white ring-2 ring-[#dc2626]/20"
                         : digits[idx]
-                          ? "border-white/25 bg-white/[0.06]"
-                          : "border-white/12 hover:border-white/25"
+                          ? "border-[#111827]/25 bg-white"
+                          : "border-[#111827]/12 hover:border-[#111827]/25"
                     }`}
                   />
                 </motion.div>
@@ -408,8 +409,8 @@ export function OtpVerifyCard({
               transition={{ duration: 0.3, ease: [0.22, 1, 0.36, 1] }}
               className={`absolute flex h-14 w-14 items-center justify-center rounded-xl border transition-colors duration-300 ${
                 phase === "verified"
-                  ? "border-[#22c55e]/60 bg-[#22c55e]/12"
-                  : "border-[#eab308]/45 bg-white/[0.06]"
+                  ? "border-[#16a34a]/45 bg-[#16a34a]/10"
+                  : "border-[#dc2626]/35 bg-[#dc2626]/5"
               }`}
             >
               {phase === "verified" ? (
@@ -423,13 +424,13 @@ export function OtpVerifyCard({
                   }}
                 >
                   <Check
-                    className="h-6 w-6 text-[#22c55e]"
+                    className="h-6 w-6 text-[#16a34a]"
                     strokeWidth={2.5}
                   />
                 </motion.div>
               ) : (
                 <Loader2
-                  className="h-5 w-5 animate-spin text-[#eab308]"
+                  className="h-5 w-5 animate-spin text-[#dc2626]"
                   strokeWidth={2}
                 />
               )}
@@ -440,18 +441,18 @@ export function OtpVerifyCard({
 
       {/* Error Message */}
       {errorText && phase === "idle" && (
-        <p className="mb-3 max-w-xs text-xs text-[#f87171]">{errorText}</p>
+        <p className="mb-3 max-w-xs text-xs text-[#b91c1c]">{errorText}</p>
       )}
 
       {/* Resend Timer */}
-      <div className="mb-5 text-xs text-[#9ca3af]">
+      <div className="mb-5 text-xs text-[#4b5565]">
         {phase === "verified" ? (
-          <span className="text-[#9ca3af]">Opening your workspace...</span>
+          <span className="text-[#4b5565]">Opening your workspace...</span>
         ) : (
           <>
             <span>Didn&apos;t receive the code? </span>
             {cooldown > 0 ? (
-              <span className="font-mono font-medium text-[#eab308] tabular-nums">
+              <span className="font-mono font-medium text-[#dc2626] tabular-nums">
                 Resend in {formatCountdown(cooldown)}
               </span>
             ) : (
@@ -459,7 +460,7 @@ export function OtpVerifyCard({
                 type="button"
                 disabled={resending || phase !== "idle"}
                 onClick={() => void handleResend()}
-                className="font-medium text-[#eab308] underline-offset-4 hover:underline disabled:opacity-50"
+                className="font-medium text-[#dc2626] underline-offset-4 hover:underline disabled:opacity-50"
               >
                 {resending ? "Sending..." : "Resend code"}
               </button>
@@ -471,30 +472,31 @@ export function OtpVerifyCard({
       {/* Primary Action Button */}
       <Button
         type="submit"
+        variant={phase === "verified" ? "default" : "accent"}
         size="lg"
         disabled={phase !== "idle" ? phase !== "verified" : !isComplete}
         onClick={phase === "verified" ? e => e.preventDefault() : undefined}
-        className={`h-11 w-full rounded-xl font-semibold transition-all duration-300 ${
+        className={`w-full transition-colors duration-300 ${
           phase === "verified"
             ? "bg-[#16a34a] text-white hover:bg-[#16a34a]"
-            : "bg-[#d4a017] text-[#0b0d14] hover:bg-[#e3ae22] disabled:bg-[#d4a017]/40 disabled:text-[#0b0d14]/70"
+            : ""
         }`}
       >
         {phase === "idle" && (
           <>
             <span>Verify &amp; Proceed</span>
-            <ArrowRight className="h-4 w-4" strokeWidth={2} />
+            <ArrowRight className="h-4 w-4" strokeWidth={1.75} />
           </>
         )}
         {(phase === "verifying" || phase === "converging") && (
           <>
-            <Loader2 className="h-4 w-4 animate-spin" strokeWidth={2} />
+            <Loader2 className="h-4 w-4 animate-spin" strokeWidth={1.75} />
             <span>Verifying Code...</span>
           </>
         )}
         {phase === "verified" && (
           <>
-            <ShieldCheck className="h-4 w-4" strokeWidth={2} />
+            <ShieldCheck className="h-4 w-4" strokeWidth={1.75} />
             <span>Verified &amp; Secured</span>
           </>
         )}

@@ -215,13 +215,7 @@ export function AuthModal({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent
-        className={
-          step === "otp" && pendingSignup
-            ? "max-w-md border border-white/12 bg-[#0b0d14]/95 p-6 text-[#eef0f5] shadow-[0_24px_64px_rgba(0,0,0,0.55)] backdrop-blur-xl [&_[data-slot=dialog-close]]:text-[#9ca3af] [&_[data-slot=dialog-close]:hover]:bg-white/10 [&_[data-slot=dialog-close]:hover]:text-white"
-            : "max-w-md p-6"
-        }
-      >
+      <DialogContent className="max-w-md p-6">
         {step === "otp" && pendingSignup ? (
           <>
             <DialogHeader className="sr-only">

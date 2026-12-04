@@ -212,6 +212,7 @@ describe("APIForge MongoDB Backend Tests", () => {
     expect(otpReq.sent).toBe(true);
     expect(otpReq.email).toBe("otp-user@apiforge.dev");
     expect(testOutbox).toHaveLength(1);
+    expect(testOutbox[0]?.kind).toBe("otp");
     const deliveredCode = testOutbox[0]?.code;
     expect(deliveredCode).toMatch(/^\d{4}$/);
 
@@ -231,6 +232,9 @@ describe("APIForge MongoDB Backend Tests", () => {
     expect(verified.user.email).toBe("otp-user@apiforge.dev");
     expect(verified.sessionToken).toBeTruthy();
     expect(setCookies).toHaveLength(1);
+    expect(testOutbox).toHaveLength(2);
+    expect(testOutbox[1]?.kind).toBe("welcome");
+    expect(testOutbox[1]?.to).toBe("otp-user@apiforge.dev");
 
     const loggedIn = await caller.auth.login({
       email: "otp-user@apiforge.dev",
