@@ -44,14 +44,17 @@ function Loading3DPage({ progress }: { progress: number }) {
             className="relative"
           >
             <div
-              className="absolute inset-0 flex items-center justify-center rounded-xl border border-white/15 bg-[#11141c] font-mono text-xl font-medium tracking-tight text-white"
+              className="absolute inset-0 flex items-center justify-center rounded-xl border border-white/15 bg-[#11141c] p-2"
               style={{
                 transform: `translateZ(${half}px)`,
                 boxShadow: "inset 0 1px 0 rgba(255,255,255,0.12)",
               }}
             >
-              <span>AF</span>
-              <span className="absolute right-2.5 bottom-2.5 h-2 w-2 rounded-full bg-[#dc2626]" />
+              <img
+                src="/app-icon.png"
+                alt="APIForge"
+                className="h-full w-full object-contain"
+              />
             </div>
 
             <div

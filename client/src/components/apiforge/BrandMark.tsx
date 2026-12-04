@@ -1,28 +1,25 @@
 import React from "react";
 
-export function BrandMark({ className = "h-6 w-6" }: { className?: string }) {
+export function BrandMark({ className = "h-7 w-7" }: { className?: string }) {
   return (
-    <svg
-      viewBox="0 0 24 24"
-      fill="none"
-      className={className}
-      aria-hidden="true"
-    >
-      <rect
-        x="1.5"
-        y="1.5"
-        width="21"
-        height="21"
-        rx="5"
-        fill="#111827"
-      />
-      <path
-        d="M8 8.5H13.5M8 12H12M8 15.5H10.5"
-        stroke="#FFFFFF"
-        strokeWidth="1.5"
-        strokeLinecap="round"
-      />
-      <circle cx="15.5" cy="15.5" r="2" fill="#dc2626" />
-    </svg>
+    <img
+      src="/app-icon.png"
+      alt="APIForge"
+      className={`shrink-0 object-contain select-none ${className}`}
+    />
+  );
+}
+
+export function BrandLogo({
+  className = "h-8 w-auto sm:h-9",
+}: {
+  className?: string;
+}) {
+  return (
+    <img
+      src="/brand-logo.png"
+      alt="APIForge — Dynamic API Generator"
+      className={`shrink-0 object-contain select-none ${className}`}
+    />
   );
 }

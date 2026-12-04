@@ -828,7 +828,7 @@ export function WorkspaceShell({
         {/* Brand Row */}
         <div className="flex h-10 items-center justify-between px-2">
           <div className="flex items-center gap-2.5">
-            <BrandMark className="h-6 w-6" />
+            <BrandMark className="h-7 w-7" />
             <span className="text-base font-semibold tracking-[-0.01em] text-[#111827]">
               APIForge
             </span>

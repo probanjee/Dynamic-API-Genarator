@@ -19,7 +19,7 @@ import {
 } from "@shared/codegen";
 import { createInitialDemoBundle } from "@/lib/demoWorkspace";
 import { Button } from "@/components/ui/button";
-import { BrandMark } from "./BrandMark";
+import { BrandLogo } from "./BrandMark";
 import { MethodBadge } from "./MethodBadge";
 
 interface LandingPageProps {
@@ -114,11 +114,8 @@ export function LandingPage({ onOpenAuth, onEnterDemo }: LandingPageProps) {
       <header className="sticky top-0 z-40 border-b border-[#111827]/8 bg-[#f5f7fa]/95 backdrop-blur-sm">
         <div className="mx-auto flex h-16 max-w-7xl items-center justify-between px-6 lg:px-8">
           <div className="flex items-center gap-8">
-            <a href="#" className="flex items-center gap-2.5">
-              <BrandMark className="h-6 w-6" />
-              <span className="text-[17px] font-semibold tracking-[-0.01em] text-[#111827]">
-                APIForge
-              </span>
+            <a href="#" className="flex items-center">
+              <BrandLogo className="h-8 w-auto sm:h-9" />
             </a>
 
             <nav className="hidden items-center gap-6 text-sm text-[#4b5565] md:flex">
